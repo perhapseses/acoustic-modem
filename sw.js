@@ -1,7 +1,7 @@
 // Change this version whenever the app or its dependencies change.
 const scope = self.registration.scope;
 const prefix = `acoustic-modem:${scope}:`;
-const cacheName = `${prefix}4`;
+const cacheName = `${prefix}5`;
 const entry = scope;
 const indexAlias = new URL("index.html", scope).href;
 const assets = [
@@ -20,6 +20,9 @@ self.addEventListener("install", (event) => {
       console.error("Offline assets could not be saved.", error);
       throw error;
     }
+    // 새 판은 열린 탭이 다 닫힐 때까지 기다리지 않고 바로 넘겨받는다.
+    // 페이지(js/offline.js)가 넘겨받은 것을 알고, 송수신 중이 아니면 새로고침한다.
+    await self.skipWaiting();
   })());
 });
 

@@ -23,16 +23,54 @@ async function showStatus() {
   status.textContent = ready ? "오프라인 준비 완료" : "저장 상태를 확인할 수 없습니다. 온라인에서 다시 열어주세요.";
 }
 
+// 송신 재생이나 수신이 진행 중이면 중지 단추가 보인다.
+const busy = () => ["stop-send", "stop-receive"].some((id) => !document.getElementById(id)?.hidden);
+
+/** 새 판이 넘겨받았을 때: 송수신 중이 아니면 바로, 진행 중이면 끝난 뒤 새로고침한다. */
+function reloadForUpdate() {
+  if (!busy()) {
+    location.reload();
+    return;
+  }
+  status.removeAttribute("data-ready");
+  status.textContent = "새 판을 받았습니다. 송수신이 끝나면 새로 고칩니다.";
+  const watcher = new MutationObserver(() => {
+    if (busy()) return;
+    watcher.disconnect();
+    location.reload();
+  });
+  for (const id of ["stop-send", "stop-receive"]) {
+    const button = document.getElementById(id);
+    if (button) watcher.observe(button, { attributes: true, attributeFilter: ["hidden"] });
+  }
+}
+
 async function prepare() {
   if (!navigator.serviceWorker) {
     status.textContent = "오프라인 준비에는 HTTPS 또는 localhost가 필요합니다.";
     return;
   }
   const serviceWorkers = navigator.serviceWorker;
-  serviceWorkers.addEventListener("controllerchange", showStatus);
+  // 처음 설치될 때는 저장 상태만 보이고, 이미 저장된 판이 있는데 바뀌면 새 판으로 새로고침한다.
+  const updating = Boolean(serviceWorkers.controller);
+  let reloading = false;
+  serviceWorkers.addEventListener("controllerchange", () => {
+    if (!updating) {
+      showStatus();
+    } else if (!reloading) {
+      reloading = true;
+      reloadForUpdate();
+    }
+  });
   // A saved app can already be controlled when opened without a network.
   if (serviceWorkers.controller) {
     await showStatus();
+    // 온라인이면 새 판이 있는지 확인한다(앱을 열 때와 다시 앞으로 가져올 때).
+    const checkUpdate = () => serviceWorkers.getRegistration().then((r) => r?.update()).catch(() => {});
+    checkUpdate();
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") checkUpdate();
+    });
     return;
   }
   try {
