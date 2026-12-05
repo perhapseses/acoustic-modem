@@ -1,6 +1,6 @@
 import { SAMPLE_RATE, transmission, transmissionSeconds } from "./fsk.js";
 import {
-  KIND_TEXT, KIND_URL, KIND_WIFI, MAX_PAYLOAD,
+  ENCRYPTED_FLAG, KIND_TEXT, KIND_URL, KIND_WIFI, MAX_PAYLOAD, SECURITY_MASK,
   build_packet, coded_total_bits, make_wifi, messageBytes, parse_wifi,
 } from "./packet.js";
 import { build_secure_packet, MAX_ENCRYPTED_PAYLOAD } from "./secure.js";
@@ -17,7 +17,7 @@ const GROUP_SECONDS = 60;      // 같은 메시지를 이 시간 안에 다시 �
 const ENCRYPTION_OVERHEAD = MAX_PAYLOAD - MAX_ENCRYPTED_PAYLOAD;   // 논스 12 + 인증 태그 16바이트
 const RELIABLE_WIRE = 96;      // 마무리_작업기록.md 2.3: 전송 96바이트까지 강의실에서 약 95% 수신
 const KIND_NAMES = { [KIND_TEXT]: "텍스트", [KIND_URL]: "URL", [KIND_WIFI]: "Wi-Fi" };
-const CIPHER_LABELS = { "aes-gcm": "AES-256-GCM", "chacha20-poly1305": "ChaCha20-Poly1305" };
+const CIPHER_LABELS = { "aes-gcm": "AES-256-GCM" };
 const STAGE_LABELS = { header: "헤더 실패", crc: "CRC 실패", ok: "받음", combined: "합쳐서 받음" };
 const REJECT_TEXT = {
   key_required: "암호화된 메시지를 받았지만 키가 없어 열지 않았습니다. 같은 키 파일을 고르고 다시 시작하세요.",
@@ -149,7 +149,7 @@ function prepareSend() {
 async function encodePacket(request) {
   if (request.cipher === "none") return build_packet(request.kind, request.text);
   const key = await readKey(byId("send-key"), true);
-  return build_secure_packet(request.kind, request.text, { key, cipher: request.cipher });
+  return build_secure_packet(request.kind, request.text, { key });
 }
 
 /** 입력이 바뀔 때마다 입력란을 바꾸고 본문·전송 길이와 예상 송신 시간을 보여 준다. */
@@ -562,7 +562,7 @@ byId("save-log").addEventListener("click", async () => {
   const rows = [...log.attempts].sort((a, b) => a.time - b.time).map((a) => [
     a.time.toFixed(3), STAGE_LABELS[a.stage],
     a.kind === null ? "" : kindName(a.kind),
-    a.kind === null ? "" : (a.kind & 0xc0) === 0x80 ? "AES-256-GCM" : (a.kind & 0xc0) === 0xc0 ? "ChaCha20-Poly1305" : "없음",
+    a.kind === null ? "" : (a.kind & SECURITY_MASK) === ENCRYPTED_FLAG ? "AES-256-GCM" : "없음",
     a.length, a.ppm, a.stage === "combined" ? a.count : "",
   ]);
   const lines = [header, ...rows].map((row) => row.map(csvCell).join(","));

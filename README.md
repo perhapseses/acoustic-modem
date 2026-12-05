@@ -6,5 +6,5 @@
     python acoustic-modem/tools/build_site.py
 
 - 마이크는 HTTPS 주소에서만 열립니다. 정적 호스팅(GitHub Pages 등)에 그대로 올리면 됩니다.
-- `.nojekyll`은 지우지 마세요. GitHub Pages가 `_`로 시작하는 암호화 라이브러리 파일을 빼 버립니다.
+- `.nojekyll`은 지우지 마세요. GitHub Pages가 파일을 가공하지 않고 그대로 제공하게 합니다.
 - 암호화 키 파일은 이 폴더에 넣지 않습니다. 키는 각 기기에서 따로 고릅니다.
