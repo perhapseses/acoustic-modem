@@ -1,12 +1,12 @@
 // Change this version whenever the app or its dependencies change.
 const scope = self.registration.scope;
 const prefix = `acoustic-modem:${scope}:`;
-const cacheName = `${prefix}5`;
+const cacheName = `${prefix}6`;
 const entry = scope;
 const indexAlias = new URL("index.html", scope).href;
 const assets = [
   "./", "styles.css", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png",
-  "js/app.js", "js/offline.js", "js/packet.js", "js/secure.js", "js/fft.js", "js/fsk.js",
+  "js/app.js", "js/offline.js", "js/packet.js", "js/secure.js", "js/fragment.js", "js/fft.js", "js/fsk.js",
   "js/pcm.js", "js/receiver.js", "js/receive-worker.js", "js/microphone-worklet.js",
 ].map((path) => new URL(path, scope).href);
 const assetSet = new Set(assets);

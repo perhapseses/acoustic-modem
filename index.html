@@ -22,7 +22,7 @@
 
     <section id="home" class="panel" aria-labelledby="home-title">
       <h2 id="home-title">소리로 메시지 보내기</h2>
-      <p>한 기기에서 텍스트·URL·Wi-Fi 정보를 소리로 보내고, 다른 기기의 마이크로 받습니다. 암호화하려면 두 기기에 같은 키 파일이 있어야 합니다.</p>
+      <p>한 기기에서 텍스트·URL·Wi-Fi 정보를 소리로 보내고, 다른 기기의 마이크로 받습니다. 긴 메시지는 조각으로 나눠 보내고, 빠진 조각만 다시 받습니다. 암호화하려면 두 기기에 같은 키 파일이 있어야 합니다.</p>
       <div class="choices">
         <button type="button" class="choice primary" data-view="send">송신</button>
         <button type="button" class="choice secondary" data-view="receive">수신</button>
@@ -71,6 +71,10 @@
         </div>
         <output id="size" for="message url ssid wifi-password cipher">본문 0바이트</output>
         <p id="size-warning" class="warning" hidden></p>
+        <div id="resend-fields" class="fields" hidden>
+          <label for="resend">다시 보낼 조각 <span class="optional">(비우면 전부)</span></label>
+          <input id="resend" type="text" inputmode="numeric" placeholder="예: 2, 4" autocomplete="off">
+        </div>
         <div class="actions">
           <button id="transmit" type="submit" class="primary">송신</button>
           <button id="save-wav" type="button" class="secondary">WAV로 저장</button>
@@ -111,6 +115,12 @@
         </dl>
         <p id="last-event" class="meta"></p>
         <p id="mic-settings" class="meta"></p>
+      </section>
+
+      <section id="partials" class="result" hidden aria-labelledby="partials-title">
+        <h3 id="partials-title">조각을 기다리는 긴 메시지</h3>
+        <p class="hint">송신 기기의 "다시 보낼 조각"에 빠진 번호를 적고 보내면 이어집니다. 수신을 다시 시작하거나 다른 녹음 파일을 읽어도 10분 동안 남아 있습니다.</p>
+        <ul id="partial-list" class="received"></ul>
       </section>
 
       <section id="result" class="result" hidden aria-labelledby="result-title">

@@ -46,6 +46,7 @@ output { justify-self: end; }
 .status:not(:empty) { margin-top: 1rem; }
 .status[data-error] { color: #ffb8a7; }
 .result { margin-top: 1.2rem; padding: 1rem; border: 1px solid #466a5b; border-radius: .65rem; background: #172c26; }
+#partials { border-color: #6f5c3c; background: #2a2418; }
 .optional { font-weight: 400; color: var(--muted); }
 .kinds { display: flex; flex-wrap: wrap; gap: .45rem; margin: 0; padding: 0; border: 0; }
 .kinds legend { font-weight: 650; font-size: .92rem; margin-bottom: .45rem; padding: 0; }

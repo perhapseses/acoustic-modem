@@ -33,6 +33,27 @@ async function transform(operation, key, nonce, header, data) {
   return new Uint8Array(await subtle[operation](parameters, imported, data));
 }
 
+/** nonce 12 + 암호문 + 태그 16 (Python secure/_aead.encrypt와 같은 형식). aad: 추가 인증 데이터. */
+export async function seal(key, plaintext, aad) {
+  validateKey(key);
+  const nonce = globalThis.crypto.getRandomValues(new Uint8Array(NONCE_BYTES));
+  const sealed = await transform("encrypt", key, nonce, aad, plaintext.slice());
+  return Uint8Array.of(...nonce, ...sealed);
+}
+
+/** seal()의 반대. 키가 다르거나 손상됐으면 PacketSecurityError("auth_failed"). */
+export async function unseal(key, payload, aad) {
+  validateKey(key);
+  if (payload.length < OVERHEAD) throw new PacketSecurityError("auth_failed", "암호화 본문이 잘렸습니다.");
+  try {
+    return await transform("decrypt", key, payload.subarray(0, NONCE_BYTES), aad, payload.subarray(NONCE_BYTES));
+  } catch (cause) {
+    throw new PacketSecurityError("auth_failed", "키가 다르거나 암호화 메시지가 손상됐습니다.", { cause });
+  }
+}
+
+export const ENCRYPTION_OVERHEAD = OVERHEAD;
+
 /** 32바이트 키로 AES-256-GCM 암호화 패킷을 만든다. nonce는 매번 새로 뽑는다. */
 export async function build_secure_packet(kind, payload, { key } = {}) {
   if (kind !== KIND_TEXT && kind !== KIND_URL && kind !== KIND_WIFI) {

@@ -61,11 +61,24 @@ export function modulate(bits) {
   return out;
 }
 
-export function transmission(bits) {
-  const wave = modulate(bits);
-  const stride = wave.length + REPEAT_GAP;
-  const result = new Float32Array(2 * LEAD + 3 * wave.length + 2 * REPEAT_GAP);
-  for (let i = 0; i < 3; i++) result.set(wave, LEAD + i * stride);
+/**
+ * 송신 전체: 앞 무음 1초, 패킷들(사이 0.4초), 뒤 무음 1초. Python acomm/messages.py transmission()과 같은 배치.
+ * packets: 패킷 비트 하나(같은 패킷을 3번 보낸다) 또는 송신 순서대로 늘어놓은 패킷 비트 배열(fragment.js airing).
+ */
+export function transmission(packets) {
+  const list = packets instanceof Uint8Array ? [packets, packets, packets] : packets;
+  const cache = new Map();          // 같은 패킷(같은 배열)을 반복하면 한 번만 변조한다
+  const waves = list.map((bits) => {
+    if (!cache.has(bits)) cache.set(bits, modulate(bits));
+    return cache.get(bits);
+  });
+  const total = 2 * LEAD + waves.reduce((sum, wave) => sum + wave.length, 0) + (waves.length - 1) * REPEAT_GAP;
+  const result = new Float32Array(total);
+  let position = LEAD;
+  for (const wave of waves) {
+    result.set(wave, position);
+    position += wave.length + REPEAT_GAP;
+  }
   return result;
 }
 
@@ -169,8 +182,12 @@ export function packetSeconds(codedBits) {
   return (PREAMBLE_SAMPLES + Math.ceil(codedBits / 4) * SYMBOL_SAMPLES + EDGE) / SAMPLE_RATE;
 }
 
-/** transmission()으로 만든 송신 전체(앞뒤 무음, 3번 반복) 길이 [초]. */
+/**
+ * transmission()으로 만든 송신 전체 길이 [초].
+ * codedBits: 패킷 하나의 부호화 비트 수(같은 패킷 3번), 또는 송신 순서대로 늘어놓은 패킷마다의 비트 수 배열.
+ */
 export function transmissionSeconds(codedBits) {
-  const packet = PREAMBLE_SAMPLES + Math.ceil(codedBits / 4) * SYMBOL_SAMPLES + EDGE;
-  return (2 * LEAD + 3 * packet + 2 * REPEAT_GAP) / SAMPLE_RATE;
+  const list = Array.isArray(codedBits) ? codedBits : [codedBits, codedBits, codedBits];
+  const packets = list.reduce((sum, bits) => sum + PREAMBLE_SAMPLES + Math.ceil(bits / 4) * SYMBOL_SAMPLES + EDGE, 0);
+  return (2 * LEAD + packets + (list.length - 1) * REPEAT_GAP) / SAMPLE_RATE;
 }

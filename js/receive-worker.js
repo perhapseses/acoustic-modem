@@ -1,12 +1,15 @@
 import { FskReceiver } from "./receiver.js";
 import { PcmResampler } from "./pcm.js";
 import { open_packet, PacketSecurityError } from "./secure.js";
-import { payload_text } from "./packet.js";
+import { is_part, parse_packet, payload_text } from "./packet.js";
+import { readPart } from "./fragment.js";
 
 // 수신 화면이 보낸 샘플을 별도 스레드에서 복원한다.
 // 받는 메시지: start {sampleRate, key | null}, samples {samples}, end, log
-// 보내는 메시지: progress(세기, 시도 수, 마지막 시도), packet, rejected, done, log, fatal
+// 보내는 메시지: progress(세기, 시도 수, 마지막 시도), packet, fragment, rejected, done, log, fatal
 //   key가 있으면 그 키로 암호화한 패킷만, 없으면 암호화하지 않은 패킷만 내보낸다.
+//   긴 메시지의 조각(fragment)은 여기서 열지 않고 화면 쪽(app.js)이 모아 잇는다.
+//   수신을 멈췄다 다시 시작하거나 녹음 파일을 여러 개 읽어도 빠진 조각을 채울 수 있게 하려는 것이다.
 
 const SAMPLE_RATE = 48000;
 const PROGRESS_MS = 200;
@@ -42,6 +45,18 @@ function progress(force = false) {
 async function deliver(frames) {
   for (const frame of frames) {
     const time = frame.start / SAMPLE_RATE;
+    const parsed = parse_packet(frame.bits);
+    if (parsed && is_part(parsed.kind)) {
+      const part = readPart(parsed);
+      if (!part) continue;
+      if (part.encrypted !== Boolean(key)) {
+        const code = key ? "encryption_required" : "key_required";
+        self.postMessage({ type: "rejected", time, start: frame.start, code, message: code });
+        continue;
+      }
+      self.postMessage({ type: "fragment", time, start: frame.start, combined: Boolean(frame.combined), part });
+      continue;
+    }
     try {
       const packet = await open_packet(frame.bits, key ? { key, requireEncrypted: true } : {});
       if (!packet) continue;

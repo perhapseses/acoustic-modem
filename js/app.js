@@ -1,9 +1,11 @@
 import { SAMPLE_RATE, transmission, transmissionSeconds } from "./fsk.js";
 import {
-  ENCRYPTED_FLAG, KIND_TEXT, KIND_URL, KIND_WIFI, MAX_PAYLOAD, SECURITY_MASK,
-  build_packet, coded_total_bits, make_wifi, messageBytes, parse_wifi,
+  ENCRYPTED_FLAG, KIND_PART, KIND_TEXT, KIND_URL, KIND_WIFI, SECURITY_MASK,
+  coded_total_bits, is_part, make_wifi, messageBytes, parse_wifi, payload_text,
 } from "./packet.js";
-import { build_secure_packet, MAX_ENCRYPTED_PAYLOAD } from "./secure.js";
+import {
+  MAX_SECRET, MAX_TEXT, PART_MAX_WIRE, REPEATS, Reassembler, airing, openBlock, partLengths, prepare,
+} from "./fragment.js";
 import { decodeWav, encodeWav } from "./pcm.js";
 
 const byId = (id) => document.getElementById(id);
@@ -14,8 +16,6 @@ const stopReceiveButton = byId("stop-receive");
 const message = byId("message");
 const CHUNK = 4096;
 const GROUP_SECONDS = 60;      // 같은 메시지를 이 시간 안에 다시 받으면 한 줄로 묶어 횟수만 늘린다
-const ENCRYPTION_OVERHEAD = MAX_PAYLOAD - MAX_ENCRYPTED_PAYLOAD;   // 논스 12 + 인증 태그 16바이트
-const RELIABLE_WIRE = 96;      // 마무리_작업기록.md 2.3: 전송 96바이트까지 강의실에서 약 95% 수신
 const KIND_NAMES = { [KIND_TEXT]: "텍스트", [KIND_URL]: "URL", [KIND_WIFI]: "Wi-Fi" };
 const CIPHER_LABELS = { "aes-gcm": "AES-256-GCM" };
 const STAGE_LABELS = { header: "헤더 실패", crc: "CRC 실패", ok: "받음", combined: "합쳐서 받음" };
@@ -27,6 +27,11 @@ const REJECT_TEXT = {
 let sending;
 let receiving;
 let lastReceive;
+// 마지막으로 준비한 긴 메시지. 같은 입력이면 다시 쓴다(암호화 메시지는 다시 만들면 메시지 번호가 바뀌어 이어지지 않는다).
+let lastMessage = null;
+// 받은 조각. 수신을 멈췄다 다시 시작하거나 다른 녹음 파일을 읽어도 빠진 조각을 채울 수 있게 세션 밖에 둔다.
+const reassembler = new Reassembler();
+const messageNumber = (id) => `#${id.toString(16).toUpperCase().padStart(2, "0")}`;
 
 function status(mode, text, error = false) {
   const element = byId(`${mode}-status`);
@@ -51,7 +56,8 @@ function clock(seconds) {
 }
 
 function kindName(kind) {
-  return KIND_NAMES[kind & 0x3f] ?? `종류 ${kind}`;
+  if (is_part(kind)) return `조각 ${(kind & ~SECURITY_MASK) - KIND_PART + 1}`;
+  return KIND_NAMES[kind & ~SECURITY_MASK] ?? `종류 ${kind}`;
 }
 
 /** 현지 시각 YYYYMMDD_HHMM (파일 이름용). */
@@ -132,27 +138,77 @@ function composePayload(strict) {
   return { kind: KIND_TEXT, name: "텍스트", text: message.value };
 }
 
-/** 송신·저장 전에 입력을 검사한다(동기). 키 파일 읽기와 암호화는 encodePacket에서. */
+/**
+ * "다시 보낼 조각" 칸을 읽는다. 비었으면 null(전부), 아니면 0부터 센 조각 번호 목록.
+ * strict이면 형식 오류를 Error로 알린다.
+ */
+function chosenParts(count, strict) {
+  const text = byId("resend").value.trim();
+  if (!text || count < 2) return null;
+  const numbers = text.split(/[\s,]+/).filter(Boolean).map(Number);
+  const valid = numbers.length && numbers.every((n) => Number.isInteger(n) && n >= 1 && n <= count);
+  if (!valid) {
+    if (strict) throw new Error(`다시 보낼 조각은 1부터 ${count}까지의 번호를 쉼표로 나눠 적으세요. 예: 2, 4`);
+    return null;
+  }
+  return [...new Set(numbers)].sort((a, b) => a - b).map((n) => n - 1);
+}
+
+/** 송신·저장 전에 입력을 검사한다(동기). 키 파일 읽기와 암호화는 buildAiring에서. */
 function prepareSend() {
   const request = composePayload(true);
   request.cipher = byId("cipher").value;
+  const encrypted = request.cipher !== "none";
   const size = messageBytes(request.text).length;
-  const max = request.cipher === "none" ? MAX_PAYLOAD : MAX_ENCRYPTED_PAYLOAD;
-  if (size > max) throw new Error(`본문이 ${size}바이트입니다. ${request.cipher === "none" ? "" : "암호화하면 "}최대 ${max}바이트까지 보낼 수 있습니다.`);
-  if (request.cipher !== "none" && !globalThis.crypto?.subtle) throw new Error("암호화하려면 HTTPS 또는 localhost에서 앱을 열어주세요.");
-  if (request.cipher !== "none" && !byId("send-key").files[0]) {
+  const max = encrypted ? MAX_SECRET : MAX_TEXT;
+  if (size > max) throw new Error(`본문이 ${size}바이트입니다. ${encrypted ? "암호화하면 " : ""}최대 ${max}바이트까지 보낼 수 있습니다.`);
+  if (encrypted && !globalThis.crypto?.subtle) throw new Error("암호화하려면 HTTPS 또는 localhost에서 앱을 열어주세요.");
+  if (encrypted && !byId("send-key").files[0]) {
     throw new Error("암호화하려면 32바이트 공유 키 파일을 고르세요. 키 없이 보내려면 '암호화 안 함'을 고르세요.");
   }
+  request.count = partLengths(size, encrypted).length;
+  request.parts = chosenParts(request.count, true);
   return request;
 }
 
-async function encodePacket(request) {
-  if (request.cipher === "none") return build_packet(request.kind, request.text);
-  const key = await readKey(byId("send-key"), true);
-  return build_secure_packet(request.kind, request.text, { key });
+/** 입력을 구별하는 값. 같으면 이미 준비한 메시지(같은 암호문, 같은 메시지 번호)를 다시 쓴다. */
+function signatureOf(request) {
+  const file = byId("send-key").files[0];
+  const keyId = request.cipher === "none" || !file ? "" : `${file.name}|${file.size}|${file.lastModified}`;
+  return JSON.stringify([request.kind, request.text, request.cipher, keyId]);
 }
 
-/** 입력이 바뀔 때마다 입력란을 바꾸고 본문·전송 길이와 예상 송신 시간을 보여 준다. */
+/**
+ * 보낼 패킷을 송신 순서대로 만든다. 긴 메시지는 조각마다 3번(섞기 회차를 바꿔 가며),
+ * 같은 메시지를 다시 보낼 때는 다음 회차부터 쓴다.
+ */
+async function buildAiring(request) {
+  const signature = signatureOf(request);
+  let entry = lastMessage?.signature === signature ? lastMessage : null;
+  if (request.parts && !entry && request.cipher !== "none") {
+    throw new Error("암호화한 긴 메시지의 빠진 조각은, 처음 보낸 뒤 이 화면을 닫지 않고 같은 입력으로 보내야 이어집니다. " +
+      "'다시 보낼 조각'을 비우고 전체를 다시 보내세요.");
+  }
+  if (!entry) {
+    const key = request.cipher === "none" ? null : await readKey(byId("send-key"), true);
+    entry = { signature, message: await prepare(request.kind, request.text, { key }), nextRound: 0 };
+  }
+  const { message } = entry;
+  const packets = airing(message, { parts: request.parts, firstRound: entry.nextRound });
+  if (!message.single) {
+    entry.nextRound += REPEATS;
+    lastMessage = entry;
+  }
+  return { message, packets };
+}
+
+function describeAiring(message, request) {
+  if (message.single) return "";
+  const parts = request.parts ? ` 중 ${request.parts.map((i) => i + 1).join(", ")}번` : "";
+  return ` · 긴 메시지 ${messageNumber(message.id)}, 조각 ${message.chunks.length}개${parts}`;
+}
+
+/** 입력이 바뀔 때마다 입력란을 바꾸고 본문 길이, 조각 수, 예상 송신 시간을 보여 준다. */
 function updateSendInfo() {
   const kind = selectedKind();
   for (const name of ["text", "url", "wifi"]) byId(`${name}-fields`).hidden = name !== kind;
@@ -160,20 +216,27 @@ function updateSendInfo() {
   const encrypted = byId("cipher").value !== "none";
   byId("key-fields").hidden = !encrypted;
   const size = messageBytes(composePayload(false).text).length;
-  const max = encrypted ? MAX_ENCRYPTED_PAYLOAD : MAX_PAYLOAD;
-  const wire = size + (encrypted ? ENCRYPTION_OVERHEAD : 0);
-  const seconds = transmissionSeconds(coded_total_bits(Math.min(wire, MAX_PAYLOAD)));
-  byId("size").textContent =
-    `본문 ${size} / ${max}바이트 · 전송 ${wire}바이트 · 송신 약 ${Math.ceil(seconds)}초 (3번 반복)`;
+  const max = encrypted ? MAX_SECRET : MAX_TEXT;
+  const lengths = partLengths(Math.min(size, max), encrypted);
+  const count = lengths.length;
+  byId("resend-fields").hidden = count < 2;
+  const parts = chosenParts(count, false);
+  const aired = (parts ?? lengths.map((_, i) => i)).flatMap((i) => Array(REPEATS).fill(coded_total_bits(lengths[i])));
+  const seconds = Math.ceil(transmissionSeconds(aired));
   const warning = byId("size-warning");
+  if (count < 2) {
+    byId("size").textContent = `본문 ${size} / ${max}바이트 · 전송 ${lengths[0]}바이트 · 송신 약 ${seconds}초 (3번 반복)`;
+  } else {
+    byId("size").textContent = `본문 ${size} / ${max}바이트 · 조각 ${count}개(조각당 전송 ${PART_MAX_WIRE}바이트 이하) · ` +
+      `송신 약 ${seconds}초 (${parts ? `조각 ${parts.length}개만, ` : ""}조각마다 3번)`;
+  }
   if (size > max) {
     warning.textContent = `본문이 ${size - max}바이트 넘칩니다. 줄여야 보낼 수 있습니다.`;
-  } else if (wire > RELIABLE_WIRE) {
-    warning.textContent =
-      `전송 ${wire}바이트: 강의실 시험에서 전송 96바이트까지는 약 95%, 128바이트부터는 70% 안팎만 받았습니다. ` +
-      "가능하면 짧게 나눠 보내세요.";
+  } else if (count >= 2) {
+    warning.textContent = `길어서 조각 ${count}개로 나눠 보냅니다. 받는 쪽에 빠진 조각이 표시되면 ` +
+      "그 번호를 '다시 보낼 조각'에 적고 다시 보내세요. 빠진 조각만 보내면 됩니다.";
   }
-  warning.hidden = size <= max && wire <= RELIABLE_WIRE;
+  warning.hidden = size <= max && count < 2;
   warning.toggleAttribute("data-error", size > max);
 }
 
@@ -186,10 +249,13 @@ byId("save-wav").addEventListener("click", async () => {
   try {
     const request = prepareSend();
     status("send", "WAV 파일을 만드는 중…");
-    const samples = transmission(await encodePacket(request));
+    const { message, packets } = await buildAiring(request);
+    const samples = transmission(packets);
     const cipher = request.cipher === "none" ? "평문" : request.cipher;
-    saveBlob(new Blob([encodeWav(samples)], { type: "audio/wav" }), `송신_${request.name}_${cipher}_${timestamp()}.wav`);
-    status("send", `WAV 파일을 저장했습니다 · ${Math.ceil(samples.length / SAMPLE_RATE)}초, 48 kHz 16비트`);
+    const parts = request.parts ? `_조각${request.parts.map((i) => i + 1).join("-")}` : "";
+    saveBlob(new Blob([encodeWav(samples)], { type: "audio/wav" }), `송신_${request.name}_${cipher}${parts}_${timestamp()}.wav`);
+    status("send", `WAV 파일을 저장했습니다 · ${Math.ceil(samples.length / SAMPLE_RATE)}초, 48 kHz 16비트` +
+      describeAiring(message, request));
   } catch (error) {
     status("send", error.message, true);
   }
@@ -206,9 +272,10 @@ byId("send-form").addEventListener("submit", async (event) => {
     sendButton.disabled = true;
     stopSendButton.hidden = false;
     status("send", request.cipher === "none" ? "소리를 만드는 중…" : "암호화하고 소리를 만드는 중…");
-    const [, bits] = await Promise.all([session.context.resume(), encodePacket(request)]);
+    const [, { message, packets }] = await Promise.all([session.context.resume(), buildAiring(request)]);
     if (sending !== session) return;
-    const samples = transmission(bits);
+    const samples = transmission(packets);
+    const detail = describeAiring(message, request);
     const audio = session.context.createBuffer(1, samples.length, SAMPLE_RATE);
     audio.copyToChannel(samples, 0);
     const source = session.context.createBufferSource();
@@ -218,9 +285,9 @@ byId("send-form").addEventListener("submit", async (event) => {
     session.source = source;
     source.onended = () => {
       session.ended = true;
-      finishSending(session, "송신 완료");
+      finishSending(session, `송신 완료${detail}`);
     };
-    status("send", `송신 중 · 약 ${Math.ceil(audio.duration)}초`);
+    status("send", `송신 중 · 약 ${Math.ceil(audio.duration)}초${detail}`);
   } catch (error) {
     if (session) finishSending(session, error.message, true);
     else status("send", error.message, true);
@@ -242,6 +309,76 @@ function resetReceiveView() {
   byId("band-db").textContent = "–";
   receiveButton.disabled = true;
   stopReceiveButton.hidden = false;
+  reassembler.newSession();
+  renderPartials();
+}
+
+/** 덜 모인 긴 메시지 목록을 그린다. 빠진 조각 번호(1부터)를 송신 쪽 "다시 보낼 조각"에 적으면 된다. */
+function renderPartials() {
+  const pending = reassembler.pending();
+  const list = byId("partial-list");
+  list.replaceChildren(...pending.map((group) => {
+    const item = document.createElement("li");
+    item.className = "packet";
+    const head = document.createElement("div");
+    head.className = "packet-head";
+    const badge = document.createElement("span");
+    badge.className = "badge";
+    badge.textContent = `긴 메시지 ${messageNumber(group.id)}`;
+    const lock = document.createElement("span");
+    lock.className = group.encrypted ? "badge lock" : "badge open";
+    lock.textContent = group.encrypted ? "암호화" : "암호화 안 됨";
+    const meta = document.createElement("span");
+    meta.className = "meta";
+    meta.textContent = `조각 ${group.have} / ${group.count}개 받음`;
+    head.append(badge, lock, meta);
+    const missing = group.missing.map((i) => i + 1).join(", ");
+    const text = document.createElement("p");
+    text.className = "packet-text";
+    text.textContent = `빠진 조각: ${missing}`;
+    const actions = document.createElement("div");
+    actions.className = "packet-actions";
+    actions.append(copyButton("번호 복사", missing));
+    const drop = document.createElement("button");
+    drop.type = "button";
+    drop.className = "secondary small";
+    drop.textContent = "버리기";
+    drop.addEventListener("click", () => {
+      reassembler.forget(group.key);
+      renderPartials();
+    });
+    actions.append(drop);
+    item.append(head, text, actions);
+    return item;
+  }));
+  byId("partials").hidden = pending.length === 0;
+}
+
+/** 조각 하나를 받았을 때: 모으고, 다 모이면 잇고 열어 받은 메시지 목록에 넣는다. */
+async function addFragment(session, data) {
+  const { part } = data;
+  const { state, group } = reassembler.add(part, { time: data.time, combined: data.combined });
+  session.lastShown = data.start;
+  const label = `${clock(data.time)} 긴 메시지 ${messageNumber(part.id)}의 ${part.index + 1}번 조각`;
+  if (state === "duplicate") {
+    byId("last-event").textContent = `${label}을 다시 받음`;
+  } else if (state === "partial") {
+    byId("last-event").textContent = `${label} 받음 (${group.count}개 중 ${group.chunks.size}개 모음)`;
+  } else {
+    try {
+      const { kind, payload } = await openBlock(group.block, group.encrypted, session.key);
+      addPacket(session, {
+        kind, text: payload_text(payload), encrypted: group.encrypted, cipher: group.encrypted ? "aes-gcm" : null,
+        combined: group.combined, time: group.first, parts: group.count,
+      });
+      byId("last-event").textContent = `${label} 받음 → 조각 ${group.count}개를 모두 이었습니다`;
+    } catch (error) {
+      session.rejected = (session.rejected ?? 0) + 1;
+      byId("last-event").textContent =
+        `${clock(data.time)} 긴 메시지 ${messageNumber(part.id)}: ${REJECT_TEXT[error.code] ?? error.message}`;
+    }
+  }
+  renderPartials();
 }
 
 function requestLog(session) {
@@ -284,9 +421,11 @@ function finishReceiving(session, text, error = false) {
 function startWorker(session, sampleRate, key) {
   const worker = new Worker(new URL("./receive-worker.js", import.meta.url), { type: "module" });
   session.worker = worker;
+  session.key = key;            // 긴 메시지는 화면 쪽에서 이어 붙인 뒤 연다
   worker.onmessage = ({ data }) => onWorkerMessage(session, data);
   worker.onerror = () => finishReceiving(session, "수신기를 실행할 수 없습니다.", true);
-  worker.postMessage({ type: "start", sampleRate, key }, key ? [key.buffer] : []);
+  const copy = key ? key.slice() : null;
+  worker.postMessage({ type: "start", sampleRate, key: copy }, copy ? [copy.buffer] : []);
   return worker;
 }
 
@@ -301,15 +440,22 @@ function onWorkerMessage(session, data) {
     updateMonitor(session, data);
   } else if (data.type === "packet") {
     addPacket(session, data);
+  } else if (data.type === "fragment") {
+    session.fragments = (session.fragments ?? Promise.resolve()).then(() => addFragment(session, data));
   } else if (data.type === "rejected") {
     // 같은 시도의 진행 표시가 이 안내를 덮지 않도록 표시한 시도로 기록한다.
     session.lastShown = data.start;
     session.rejected = (session.rejected ?? 0) + 1;
     byId("last-event").textContent = `${clock(data.time)} ${REJECT_TEXT[data.code] ?? data.message}`;
   } else if (data.type === "done") {
-    const n = session.received ?? 0;
-    const refused = session.rejected ? ` 키 설정 때문에 열지 않은 메시지 ${session.rejected}번.` : "";
-    finishReceiving(session, (n ? `파일에서 메시지 ${n}번을 받았습니다.` : "파일에서 메시지를 찾지 못했습니다.") + refused);
+    // 조각을 잇고 여는 일(비동기)이 끝난 뒤에 결과를 알린다.
+    (session.fragments ?? Promise.resolve()).then(() => {
+      const n = session.received ?? 0;
+      const refused = session.rejected ? ` 열지 않은 메시지 ${session.rejected}번(키 설정 또는 손상).` : "";
+      const pending = reassembler.pending().length ? " 조각이 덜 모인 긴 메시지가 있습니다(아래 목록)." : "";
+      finishReceiving(session, (n ? `파일에서 메시지 ${n}번을 받았습니다.` : "파일에서 메시지를 찾지 못했습니다.") +
+        refused + pending);
+    });
   } else if (data.type === "fatal") {
     finishReceiving(session, data.message, true);
   }
@@ -423,7 +569,7 @@ function addPacket(session, packet) {
     known.meta.textContent = describe(known);
     return;
   }
-  const entry = { count: 1, firstTime: packet.time, lastTime: packet.time, combined: packet.combined };
+  const entry = { count: 1, firstTime: packet.time, lastTime: packet.time, combined: packet.combined, parts: packet.parts };
   const item = document.createElement("li");
   item.className = "packet";
   const head = document.createElement("div");
@@ -446,6 +592,9 @@ function addPacket(session, packet) {
 }
 
 function describe(entry) {
+  if (entry.parts) {
+    return `${clock(entry.firstTime)} · 조각 ${entry.parts}개를 이어 받음${entry.count > 1 ? ` · ${entry.count}번` : ""}`;
+  }
   return `${clock(entry.firstTime)} · ${entry.count}번 받음${entry.combined ? " (합쳐서 받은 것 포함)" : ""}`;
 }
 

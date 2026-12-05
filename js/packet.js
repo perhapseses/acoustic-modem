@@ -6,6 +6,9 @@ export const KIND_WIFI = 2;
 // 종류 바이트의 위 2비트: 00 평문, 10 AES-256-GCM. 01과 11은 쓰지 않는다(받으면 헤더 오류).
 export const SECURITY_MASK = 0xc0;
 export const ENCRYPTED_FLAG = 0x80;
+// 긴 메시지 조각: 종류 = KIND_PART + 조각 번호(0..15). fragment.js 참고.
+export const KIND_PART = 0x20;
+export const MAX_PARTS = 16;
 export const MAX_PAYLOAD = 255;
 export const HEADER_CODED_BITS = 28;
 
@@ -26,9 +29,15 @@ function validKind(kind) {
   return kind === KIND_TEXT || kind === KIND_URL || kind === KIND_WIFI;
 }
 
+/** 긴 메시지의 조각 패킷인지 (보안 표시는 보지 않는다). */
+export function is_part(kind) {
+  const base = kind & ~SECURITY_MASK;
+  return base >= KIND_PART && base < KIND_PART + MAX_PARTS;
+}
+
 function validWireKind(kind) {
   const flag = kind & SECURITY_MASK;
-  return validKind(kind & ~SECURITY_MASK) && (flag === 0 || flag === ENCRYPTED_FLAG);
+  return (validKind(kind & ~SECURITY_MASK) || is_part(kind)) && (flag === 0 || flag === ENCRYPTED_FLAG);
 }
 
 export function crc16_ccitt(data, init = 0xffff) {

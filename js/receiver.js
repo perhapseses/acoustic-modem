@@ -3,7 +3,7 @@ import {
   SAMPLE_RATE, CHIRP_SAMPLES, PREAMBLE_SAMPLES, SYMBOL_SAMPLES, GUARD, FFT_SIZE, NOISE_SPAN,
   analyzeSymbols, chirp, decidePowers, estimateNoise,
 } from "./fsk.js";
-import { HEADER_CODED_BITS, coded_total_bits, read_header, parse_packet } from "./packet.js";
+import { HEADER_CODED_BITS, coded_total_bits, is_part, read_header, parse_packet } from "./packet.js";
 
 // 수신 순서는 Python acomm/receiver.py와 같다 (INTERFACE.md "수신 순서").
 //  1. 프리앰블을 찾고, 그 앞 무신호 구간에서 칸별 잡음 전력을 잡는다.
@@ -11,6 +11,7 @@ import { HEADER_CODED_BITS, coded_total_bits, read_header, parse_packet } from "
 //  3. 헤더는 읽혔는데 CRC가 틀리면 ±1000 ppm에서 샘플링 속도 비를 찾아 다시 읽는다.
 //  4. 이미 성공한 패킷 구간 안에서 잡힌 후보는 건너뛴다.
 //  5. 실패한 시도 중 헤더가 읽힌 것끼리, 같은 헤더로, 겹치지 않게 2개 이상 모이면 톤 전력을 더해 다시 판정한다.
+//     (긴 메시지 조각 패킷은 반복마다 내용이 달라 합치지 않는다.)
 //  6. (마지막 수단) 5에서 살리지 못하면 최근 실패 전부(헤더가 깨진 것 포함)의 톤 전력을 더해 헤더부터 다시 읽는다.
 // 실시간 수신이라 Python과 다른 점:
 //  - 합치기는 녹음이 끝날 때까지 기다리지 않고 실패가 하나 생길 때마다 해 본다.
@@ -192,6 +193,8 @@ export class FskReceiver {
 
   /** 실패 하나를 남기고, 같은 헤더의 실패가 2개 이상 모이면 톤 전력을 더해 다시 판정한다. */
   combine(failure) {
+    // 긴 메시지 조각은 3번의 섞기 회차가 달라 내용이 다르므로 합치지 않는다(fragment.js).
+    if (is_part(failure.header.kind)) return null;
     const window = 3 * (failure.span + PREAMBLE_SAMPLES + REPEAT_GAP);
     this.failures = this.failures.filter((f) => failure.start - f.start <= window);
     this.failures.push(failure);
