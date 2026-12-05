@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101619">
+  <title>음향 모뎀</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./js/app.js"></script>
+  <script type="module" src="./js/offline.js"></script>
+</head>
+<body>
+  <main>
+    <header class="top">
+      <div class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      <h1>음향 모뎀</h1>
+    </header>
+    <p id="offline-status" class="offline-status" role="status">오프라인 준비 중…</p>
+
+    <section id="home" class="panel" aria-labelledby="home-title">
+      <h2 id="home-title">소리로 메시지 보내기</h2>
+      <p>한 기기에서 텍스트·URL·Wi-Fi 정보를 소리로 보내고, 다른 기기의 마이크로 받습니다. 암호화하려면 두 기기에 같은 키 파일이 있어야 합니다.</p>
+      <div class="choices">
+        <button type="button" class="choice primary" data-view="send">송신</button>
+        <button type="button" class="choice secondary" data-view="receive">수신</button>
+      </div>
+    </section>
+
+    <section id="send" class="panel" hidden aria-labelledby="send-title">
+      <button type="button" class="back" data-view="home">모드 선택</button>
+      <h2 id="send-title" tabindex="-1">송신</h2>
+      <form id="send-form">
+        <fieldset class="kinds">
+          <legend>보낼 것</legend>
+          <label><input type="radio" name="kind" value="text" checked> 텍스트</label>
+          <label><input type="radio" name="kind" value="url"> URL</label>
+          <label><input type="radio" name="kind" value="wifi"> Wi-Fi</label>
+        </fieldset>
+        <div id="text-fields" class="fields">
+          <label for="message">메시지</label>
+          <textarea id="message" rows="4" placeholder="보낼 메시지를 입력하세요"></textarea>
+        </div>
+        <div id="url-fields" class="fields" hidden>
+          <label for="url">주소</label>
+          <input id="url" type="url" inputmode="url" placeholder="https://example.com" autocomplete="off">
+        </div>
+        <div id="wifi-fields" class="fields" hidden>
+          <label for="ssid">네트워크 이름 (SSID)</label>
+          <input id="ssid" type="text" autocomplete="off" spellcheck="false">
+          <label for="wifi-auth">보안</label>
+          <select id="wifi-auth">
+            <option value="WPA">WPA/WPA2/WPA3</option>
+            <option value="WEP">WEP</option>
+            <option value="nopass">없음 (개방형)</option>
+          </select>
+          <label for="wifi-password">비밀번호</label>
+          <input id="wifi-password" type="text" autocomplete="off" spellcheck="false">
+          <label class="check"><input id="wifi-hidden" type="checkbox"> 숨긴 네트워크</label>
+        </div>
+        <label for="cipher">암호화</label>
+        <select id="cipher">
+          <option value="aes-gcm">AES-256-GCM</option>
+          <option value="chacha20-poly1305">ChaCha20-Poly1305</option>
+          <option value="none">암호화 안 함</option>
+        </select>
+        <div id="key-fields" class="fields">
+          <label for="send-key">공유 키 파일</label>
+          <input id="send-key" type="file">
+        </div>
+        <output id="size" for="message url ssid wifi-password cipher">본문 0바이트</output>
+        <p id="size-warning" class="warning" hidden></p>
+        <div class="actions">
+          <button id="transmit" type="submit" class="primary">송신</button>
+          <button id="save-wav" type="button" class="secondary">WAV로 저장</button>
+          <button id="stop-send" type="button" class="secondary" hidden>재생 중지</button>
+        </div>
+      </form>
+      <p id="send-status" class="status" role="status"></p>
+    </section>
+
+    <section id="receive" class="panel" hidden aria-labelledby="receive-title">
+      <button type="button" class="back" data-view="home">모드 선택</button>
+      <h2 id="receive-title" tabindex="-1">수신</h2>
+      <form id="receive-form">
+        <label for="receive-key">공유 키 파일 <span class="optional">(암호화한 메시지를 받을 때)</span></label>
+        <input id="receive-key" type="file">
+        <p class="hint">키를 고르면 그 키로 암호화한 메시지만, 고르지 않으면 암호화하지 않은 메시지만 받습니다.</p>
+        <div class="actions">
+          <button id="listen" type="submit" class="primary">마이크로 수신 시작</button>
+          <button id="stop-receive" type="button" class="secondary" hidden>수신 중지</button>
+        </div>
+        <label for="receive-file">또는 녹음 파일에서 읽기</label>
+        <input id="receive-file" type="file" accept="audio/*,.wav">
+      </form>
+      <p id="receive-status" class="status" role="status"></p>
+
+      <section id="monitor" class="monitor" hidden aria-label="수신 상태">
+        <div class="meter">
+          <span>근초음파 세기</span>
+          <div class="bar" aria-hidden="true"><i id="band-bar"></i></div>
+          <output id="band-db">–</output>
+        </div>
+        <dl class="counts">
+          <div><dt>시도</dt><dd id="count-attempts">0</dd></div>
+          <div><dt>헤더 실패</dt><dd id="count-header">0</dd></div>
+          <div><dt>CRC 실패</dt><dd id="count-crc">0</dd></div>
+          <div><dt>받음</dt><dd id="count-ok">0</dd></div>
+          <div><dt>합쳐서 받음</dt><dd id="count-combined">0</dd></div>
+        </dl>
+        <p id="last-event" class="meta"></p>
+        <p id="mic-settings" class="meta"></p>
+      </section>
+
+      <section id="result" class="result" hidden aria-labelledby="result-title">
+        <h3 id="result-title">받은 메시지</h3>
+        <ol id="received-list" class="received"></ol>
+      </section>
+      <div class="actions">
+        <button id="save-log" type="button" class="secondary" hidden>시도 기록 CSV 저장</button>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
