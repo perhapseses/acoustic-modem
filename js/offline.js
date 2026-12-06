@@ -23,8 +23,9 @@ async function showStatus() {
   status.textContent = ready ? "오프라인 준비 완료" : "저장 상태를 확인할 수 없습니다. 온라인에서 다시 열어주세요.";
 }
 
-// 송신 재생이나 수신이 진행 중이면 중지 단추가 보인다.
-const busy = () => ["stop-send", "stop-receive"].some((id) => !document.getElementById(id)?.hidden);
+// 송신 재생, 수신, 키 QR 읽기(카메라)가 진행 중이면 그 중지 단추가 보인다.
+const BUSY_BUTTONS = ["stop-send", "stop-receive", "scan-stop"];
+const busy = () => BUSY_BUTTONS.some((id) => !document.getElementById(id)?.hidden);
 
 /** 새 판이 넘겨받았을 때: 송수신 중이 아니면 바로, 진행 중이면 끝난 뒤 새로고침한다. */
 function reloadForUpdate() {
@@ -39,7 +40,7 @@ function reloadForUpdate() {
     watcher.disconnect();
     location.reload();
   });
-  for (const id of ["stop-send", "stop-receive"]) {
+  for (const id of BUSY_BUTTONS) {
     const button = document.getElementById(id);
     if (button) watcher.observe(button, { attributes: true, attributeFilter: ["hidden"] });
   }

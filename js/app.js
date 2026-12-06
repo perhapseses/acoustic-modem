@@ -6,6 +6,7 @@ import {
 import {
   MAX_SECRET, MAX_TEXT, PART_MAX_WIRE, REPEATS, Reassembler, airing, openBlock, partLengths, prepare,
 } from "./fragment.js";
+import { checkCode, loadKey } from "./keys.js";
 import { decodeWav, encodeWav } from "./pcm.js";
 
 const byId = (id) => document.getElementById(id);
@@ -20,10 +21,11 @@ const KIND_NAMES = { [KIND_TEXT]: "텍스트", [KIND_URL]: "URL", [KIND_WIFI]: "
 const CIPHER_LABELS = { "aes-gcm": "AES-256-GCM" };
 const STAGE_LABELS = { header: "헤더 실패", crc: "CRC 실패", ok: "받음", combined: "합쳐서 받음" };
 const REJECT_TEXT = {
-  key_required: "암호화된 메시지를 받았지만 키가 없어 열지 않았습니다. 같은 키 파일을 고르고 다시 시작하세요.",
-  auth_failed: "다른 키로 암호화됐거나 손상된 메시지라 열지 않았습니다.",
-  encryption_required: "키를 고른 상태라 암호화하지 않은 메시지는 받지 않았습니다.",
+  key_required: "암호화된 메시지를 받았지만 열지 않았습니다. '암호화한 메시지'를 고르고 다시 시작하세요(같은 키가 저장돼 있어야 합니다).",
+  auth_failed: "다른 키로 암호화됐거나 손상된 메시지라 열지 않았습니다. 두 기기의 키 확인 번호가 같은지 보세요.",
+  encryption_required: "암호화한 메시지만 받는 중이라 암호화하지 않은 메시지는 받지 않았습니다.",
 };
+const NO_KEY_TEXT = "저장된 키가 없습니다. '키 관리'에서 키를 만들거나 다른 기기에서 받으세요.";
 let sending;
 let receiving;
 let lastReceive;
@@ -39,15 +41,11 @@ function status(mode, text, error = false) {
   element.toggleAttribute("data-error", error);
 }
 
-/** 32바이트 키 파일을 읽는다. 고르지 않았으면 required일 때만 오류, 아니면 null. */
-async function readKey(input, required) {
-  const file = input.files[0];
-  if (!file) {
-    if (required) throw new Error("32바이트 공유 키 파일을 선택하세요.");
-    return null;
-  }
-  if (file.size !== 32) throw new Error("공유 키 파일은 정확히 32바이트여야 합니다.");
-  return new Uint8Array(await file.arrayBuffer());
+/** 이 브라우저에 저장된 공유 키(키 화면에서 만들거나 받은 것). 없으면 오류. */
+function storedKey() {
+  const key = loadKey();
+  if (!key) throw new Error(NO_KEY_TEXT);
+  return key;
 }
 
 function clock(seconds) {
@@ -76,18 +74,26 @@ function saveBlob(blob, name) {
 }
 
 // ───────────────────────── 화면 전환 ─────────────────────────
-for (const button of document.querySelectorAll("[data-view]")) {
-  button.addEventListener("click", () => {
-    const view = button.dataset.view;
-    if (view === "home") {
-      finishSending(sending, "");
-      finishReceiving(receiving, "");
-    }
-    for (const mode of ["home", "send", "receive"]) byId(mode).hidden = mode !== view;
-    if (view === "home") document.querySelector('[data-view="send"]').focus();
-    else byId(`${view}-title`).focus();
-  });
+const VIEWS = ["home", "send", "receive", "keys"];
+
+/** 화면을 바꾼다. 송신·수신 화면을 떠나면 진행 중인 송수신을 멈춘다. */
+function showView(view) {
+  if (!byId("send").hidden && view !== "send") finishSending(sending, "");
+  if (!byId("receive").hidden && view !== "receive") finishReceiving(receiving, "");
+  for (const mode of VIEWS) byId(mode).hidden = mode !== view;
+  if (view === "home") document.querySelector('.choices [data-view="send"]').focus();
+  else byId(`${view}-title`).focus();
+  window.scrollTo(0, 0);
+  document.dispatchEvent(new CustomEvent("viewchange", { detail: view }));
 }
+
+for (const button of document.querySelectorAll("[data-view]")) {
+  button.addEventListener("click", () => showView(button.dataset.view));
+}
+// 키 화면(keys-view.js)이 화면을 열어 달라고 할 때(키 링크로 앱이 열렸을 때 등)
+document.addEventListener("showview", ({ detail }) => {
+  if (VIEWS.includes(detail)) showView(detail);
+});
 
 // ───────────────────────── 송신 ─────────────────────────
 function finishSending(session, text, error = false) {
@@ -154,7 +160,7 @@ function chosenParts(count, strict) {
   return [...new Set(numbers)].sort((a, b) => a - b).map((n) => n - 1);
 }
 
-/** 송신·저장 전에 입력을 검사한다(동기). 키 파일 읽기와 암호화는 buildAiring에서. */
+/** 송신·저장 전에 입력을 검사한다(동기). 암호화는 buildAiring에서. */
 function prepareSend() {
   const request = composePayload(true);
   request.cipher = byId("cipher").value;
@@ -163,19 +169,18 @@ function prepareSend() {
   const max = encrypted ? MAX_SECRET : MAX_TEXT;
   if (size > max) throw new Error(`본문이 ${size}바이트입니다. ${encrypted ? "암호화하면 " : ""}최대 ${max}바이트까지 보낼 수 있습니다.`);
   if (encrypted && !globalThis.crypto?.subtle) throw new Error("암호화하려면 HTTPS 또는 localhost에서 앱을 열어주세요.");
-  if (encrypted && !byId("send-key").files[0]) {
-    throw new Error("암호화하려면 32바이트 공유 키 파일을 고르세요. 키 없이 보내려면 '암호화 안 함'을 고르세요.");
-  }
+  if (encrypted && !loadKey()) throw new Error(`${NO_KEY_TEXT} 키 없이 보내려면 '암호화 안 함'을 고르세요.`);
   request.count = partLengths(size, encrypted).length;
   request.parts = chosenParts(request.count, true);
   return request;
 }
 
-/** 입력을 구별하는 값. 같으면 이미 준비한 메시지(같은 암호문, 같은 메시지 번호)를 다시 쓴다. */
+/**
+ * 입력을 구별하는 값. 같으면 이미 준비한 메시지(같은 암호문, 같은 메시지 번호)를 다시 쓴다.
+ * 저장된 키가 바뀌면 준비해 둔 메시지를 버린다(아래 keychange).
+ */
 function signatureOf(request) {
-  const file = byId("send-key").files[0];
-  const keyId = request.cipher === "none" || !file ? "" : `${file.name}|${file.size}|${file.lastModified}`;
-  return JSON.stringify([request.kind, request.text, request.cipher, keyId]);
+  return JSON.stringify([request.kind, request.text, request.cipher]);
 }
 
 /**
@@ -190,7 +195,7 @@ async function buildAiring(request) {
       "'다시 보낼 조각'을 비우고 전체를 다시 보내세요.");
   }
   if (!entry) {
-    const key = request.cipher === "none" ? null : await readKey(byId("send-key"), true);
+    const key = request.cipher === "none" ? null : storedKey();
     entry = { signature, message: await prepare(request.kind, request.text, { key }), nextRound: 0 };
   }
   const { message } = entry;
@@ -297,6 +302,37 @@ byId("send-form").addEventListener("submit", async (event) => {
 stopSendButton.addEventListener("click", () => finishSending(sending, "송신을 중지했습니다."));
 
 // ───────────────────────── 수신 ─────────────────────────
+const receiveMode = () => document.querySelector('input[name="receive-mode"]:checked').value;
+
+/** 수신에 쓸 키: "암호화한 메시지"를 골랐으면 저장된 키(없으면 오류), 아니면 null. */
+function receiveKey() {
+  return receiveMode() === "secret" ? storedKey() : null;
+}
+
+async function receiveNote(key) {
+  return key ? `암호화한 메시지만 받음 (키 확인 번호 ${await checkCode(key)})` : "암호화하지 않은 메시지만 받음";
+}
+
+async function updateReceiveHint() {
+  const key = loadKey();
+  let text = NO_KEY_TEXT;
+  if (receiveMode() === "plain") text = "암호화하지 않은 메시지만 받습니다. 암호화한 메시지는 열지 않습니다.";
+  else if (key) text = `저장된 키(확인 번호 ${await checkCode(key)})로 암호화한 메시지만 받습니다.`;
+  byId("receive-mode-hint").textContent = text;
+}
+
+for (const radio of document.querySelectorAll('input[name="receive-mode"]')) {
+  radio.addEventListener("change", updateReceiveHint);
+}
+// 저장된 키가 바뀌면(키 화면): 준비해 둔 긴 메시지를 버리고, 키가 있으면 "암호화한 메시지"를 기본으로 고른다.
+document.addEventListener("keychange", () => {
+  lastMessage = null;
+  const value = loadKey() ? "secret" : "plain";
+  document.querySelector(`input[name="receive-mode"][value="${value}"]`).checked = true;
+  updateReceiveHint();
+});
+updateReceiveHint();
+
 function resetReceiveView() {
   byId("received-list").replaceChildren();
   byId("result").hidden = true;
@@ -606,7 +642,7 @@ byId("receive-form").addEventListener("submit", async (event) => {
     if (!navigator.mediaDevices?.getUserMedia || !globalThis.crypto?.subtle) {
       throw new Error("마이크를 사용하려면 HTTPS 또는 localhost에서 앱을 열어주세요.");
     }
-    const keyPromise = readKey(byId("receive-key"), false);
+    const key = receiveKey();
     session = { mode: "mic", context: new AudioContext(), groups: new Map() };
     receiving = session;
     resetReceiveView();
@@ -618,7 +654,7 @@ byId("receive-form").addEventListener("submit", async (event) => {
       else session.stream = stream;
       return stream;
     });
-    const [, key, stream] = await Promise.all([session.context.resume(), keyPromise, streamPromise]);
+    const [, stream, keyNote] = await Promise.all([session.context.resume(), streamPromise, receiveNote(key)]);
     if (receiving !== session) return;
     await session.context.audioWorklet.addModule(new URL("./microphone-worklet.js", import.meta.url));
     if (receiving !== session) return;
@@ -636,8 +672,7 @@ byId("receive-form").addEventListener("submit", async (event) => {
     const onOff = (value) => (value === undefined ? "알 수 없음" : value ? "켜짐" : "꺼짐");
     byId("mic-settings").textContent =
       `마이크: ${session.context.sampleRate} Hz · 에코 제거 ${onOff(s.echoCancellation)} · ` +
-      `잡음 억제 ${onOff(s.noiseSuppression)} · 자동 음량 ${onOff(s.autoGainControl)} · ` +
-      (key ? "암호화한 메시지만 받음" : "암호화하지 않은 메시지만 받음");
+      `잡음 억제 ${onOff(s.noiseSuppression)} · 자동 음량 ${onOff(s.autoGainControl)} · ${keyNote}`;
     status("receive", "수신 대기 중 · 상대 기기에서 송신하세요.");
   } catch (error) {
     const text = error.name === "NotAllowedError" ? "브라우저에서 마이크 권한을 허용해주세요." : error.message;
@@ -668,18 +703,24 @@ byId("receive-file").addEventListener("change", async (event) => {
   const file = input.files[0];
   if (!file) return;
   finishReceiving(receiving, "");
+  let key;
+  try {
+    key = receiveKey();
+  } catch (error) {
+    status("receive", error.message, true);
+    input.value = "";
+    return;
+  }
   const session = { mode: "file", groups: new Map() };
   receiving = session;
   resetReceiveView();
   status("receive", `${file.name} 여는 중…`);
   try {
-    const key = await readKey(byId("receive-key"), false);
+    const keyNote = await receiveNote(key);
     const { samples, sampleRate } = await readRecording(file);
     if (receiving !== session) return;
     session.duration = samples.length / sampleRate;
-    byId("mic-settings").textContent =
-      `파일: ${file.name} · ${sampleRate} Hz · ${clock(session.duration)} · ` +
-      (key ? "암호화한 메시지만 받음" : "암호화하지 않은 메시지만 받음");
+    byId("mic-settings").textContent = `파일: ${file.name} · ${sampleRate} Hz · ${clock(session.duration)} · ${keyNote}`;
     const worker = startWorker(session, sampleRate, key);
     for (let start = 0; start < samples.length; start += CHUNK) {
       const chunk = samples.slice(start, start + CHUNK);
