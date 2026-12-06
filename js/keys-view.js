@@ -61,6 +61,8 @@ async function render() {
   create.className = key ? "secondary" : "primary";
   const line = key ? `저장된 키: 확인 번호 ${code}` : "저장된 키가 없습니다.";
   for (const element of document.querySelectorAll("[data-key-text]")) element.textContent = line;
+  for (const entry of document.querySelectorAll("[data-key-entry]")) entry.hidden = Boolean(key);
+  for (const note of document.querySelectorAll("[data-key-note]")) setNote(note, "");
   if (!key) closeShare();
 }
 
@@ -173,6 +175,40 @@ byId("key-export").addEventListener("click", () => {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   status("키 파일을 저장했습니다. 이 파일을 가진 사람은 암호화한 메시지를 읽을 수 있으니 조심해서 다루세요.");
 });
+
+// ───────────────────────── 송신·수신 화면의 키 칸 ─────────────────────────
+// "암호화"를 켰는데 저장된 키가 없을 때만 보이는 입력란. 대신할 키가 없으므로 바로 저장하고 확인 번호를 보여 준다.
+function setNote(note, text, error = false) {
+  note.textContent = text;
+  note.toggleAttribute("data-error", error);
+}
+
+for (const box of document.querySelectorAll("[data-key-box]")) {
+  const input = box.querySelector("[data-key-input]");
+  const note = box.querySelector("[data-key-note]");
+  const enter = async () => {
+    const key = parseKeyText(input.value);
+    if (!key) {
+      setNote(note, "키 링크(…#k=…)나 키 글자를 붙여 넣으세요.", true);
+      input.focus();
+      return;
+    }
+    input.value = "";
+    if (loadKey()) {            // 그 사이 다른 탭에서 키가 저장된 경우: 키 화면에서 확인을 받는다
+      openKeysView();
+      await offerKey(key);
+      return;
+    }
+    await store(key, "받은 키를 저장했습니다.");
+    setNote(note, "키를 저장했습니다. 주는 기기의 확인 번호와 같은지 보세요.");
+  };
+  box.querySelector("[data-key-enter]").addEventListener("click", enter);
+  input.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();     // 송신·수신 폼이 제출되지 않게
+    enter();
+  });
+}
 
 // ───────────────────────── 나눠 주기 (QR 코드) ─────────────────────────
 function closeShare() {

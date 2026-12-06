@@ -18,6 +18,11 @@
     <header class="top">
       <div class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
       <h1>음향 모뎀</h1>
+      <nav class="tabs" aria-label="화면 이동">
+        <button type="button" data-view="send">송신</button>
+        <button type="button" data-view="receive">수신</button>
+        <button type="button" data-view="keys">키</button>
+      </nav>
     </header>
     <p id="offline-status" class="offline-status" role="status">오프라인 준비 중…</p>
 
@@ -33,7 +38,7 @@
     </section>
 
     <section id="send" class="panel" hidden aria-labelledby="send-title">
-      <button type="button" class="back" data-view="home">모드 선택</button>
+      <button type="button" class="back" data-view="home"><span aria-hidden="true">←</span> 처음 화면</button>
       <h2 id="send-title" tabindex="-1">송신</h2>
       <form id="send-form">
         <fieldset class="kinds">
@@ -63,15 +68,19 @@
           <input id="wifi-password" type="text" autocomplete="off" spellcheck="false">
           <label class="check"><input id="wifi-hidden" type="checkbox"> 숨긴 네트워크</label>
         </div>
-        <label for="cipher">암호화</label>
-        <select id="cipher">
-          <option value="aes-gcm">AES-256-GCM</option>
-          <option value="none">암호화 안 함</option>
-        </select>
-        <div id="key-fields" class="fields">
-          <p class="key-line"><span data-key-text></span> <button type="button" class="link" data-view="keys">키 관리</button></p>
+        <label class="check toggle"><input id="encrypt" type="checkbox" aria-controls="send-key-box"> 암호화</label>
+        <div id="send-key-box" class="keybox" data-key-box hidden>
+          <p class="key-line"><span data-key-text></span> <button type="button" class="link" data-view="keys">키 화면</button></p>
+          <div class="fields" data-key-entry hidden>
+            <label for="send-key-text">키 넣기 <span class="optional">(받은 키 링크나 키 글자를 붙여 넣으세요)</span></label>
+            <input id="send-key-text" type="text" data-key-input autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…#k=…">
+            <div class="actions">
+              <button type="button" class="secondary" data-key-enter>이 키 쓰기</button>
+            </div>
+          </div>
+          <p class="hint" data-key-note role="status"></p>
         </div>
-        <output id="size" for="message url ssid wifi-password cipher">본문 0바이트</output>
+        <output id="size" for="message url ssid wifi-password encrypt">본문 0바이트</output>
         <p id="size-warning" class="warning" hidden></p>
         <div id="resend-fields" class="fields" hidden>
           <label for="resend">다시 보낼 조각 <span class="optional">(비우면 전부)</span></label>
@@ -87,15 +96,22 @@
     </section>
 
     <section id="receive" class="panel" hidden aria-labelledby="receive-title">
-      <button type="button" class="back" data-view="home">모드 선택</button>
+      <button type="button" class="back" data-view="home"><span aria-hidden="true">←</span> 처음 화면</button>
       <h2 id="receive-title" tabindex="-1">수신</h2>
       <form id="receive-form">
-        <fieldset class="kinds">
-          <legend>받을 메시지</legend>
-          <label><input type="radio" name="receive-mode" value="secret"> 암호화한 메시지</label>
-          <label><input type="radio" name="receive-mode" value="plain" checked> 암호화 안 한 메시지</label>
-        </fieldset>
-        <p class="key-line"><span id="receive-mode-hint"></span> <button type="button" class="link" data-view="keys">키 관리</button></p>
+        <label class="check toggle"><input id="receive-encrypted" type="checkbox" aria-controls="receive-key-box"> 암호화</label>
+        <div id="receive-key-box" class="keybox" data-key-box hidden>
+          <p class="key-line"><span data-key-text></span> <button type="button" class="link" data-view="keys">키 화면</button></p>
+          <div class="fields" data-key-entry hidden>
+            <label for="receive-key-text">키 넣기 <span class="optional">(받은 키 링크나 키 글자를 붙여 넣으세요)</span></label>
+            <input id="receive-key-text" type="text" data-key-input autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…#k=…">
+            <div class="actions">
+              <button type="button" class="secondary" data-key-enter>이 키 쓰기</button>
+            </div>
+          </div>
+          <p class="hint" data-key-note role="status"></p>
+        </div>
+        <p id="receive-mode-hint" class="hint"></p>
         <div class="actions">
           <button id="listen" type="submit" class="primary">마이크로 수신 시작</button>
           <button id="stop-receive" type="button" class="secondary" hidden>수신 중지</button>
@@ -138,7 +154,7 @@
     </section>
 
     <section id="keys" class="panel" hidden aria-labelledby="keys-title">
-      <button type="button" class="back" data-view="home">모드 선택</button>
+      <button type="button" class="back" data-view="home"><span aria-hidden="true">←</span> 처음 화면</button>
       <h2 id="keys-title" tabindex="-1">키</h2>
       <p>암호화한 메시지는 같은 키를 가진 기기끼리만 주고받습니다. 한 기기에서 키를 만들고, QR 코드로 다른 기기에 나눠 주세요. 키는 이 기기의 브라우저에만 저장됩니다.</p>
       <p id="keys-status" class="status" role="status"></p>

@@ -1,7 +1,7 @@
 // Change this version whenever the app or its dependencies change.
 const scope = self.registration.scope;
 const prefix = `acoustic-modem:${scope}:`;
-const cacheName = `${prefix}7`;
+const cacheName = `${prefix}8`;
 const entry = scope;
 const indexAlias = new URL("index.html", scope).href;
 const assets = [

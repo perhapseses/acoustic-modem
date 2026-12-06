@@ -18,14 +18,13 @@ const message = byId("message");
 const CHUNK = 4096;
 const GROUP_SECONDS = 60;      // 같은 메시지를 이 시간 안에 다시 받으면 한 줄로 묶어 횟수만 늘린다
 const KIND_NAMES = { [KIND_TEXT]: "텍스트", [KIND_URL]: "URL", [KIND_WIFI]: "Wi-Fi" };
-const CIPHER_LABELS = { "aes-gcm": "AES-256-GCM" };
 const STAGE_LABELS = { header: "헤더 실패", crc: "CRC 실패", ok: "받음", combined: "합쳐서 받음" };
 const REJECT_TEXT = {
-  key_required: "암호화된 메시지를 받았지만 열지 않았습니다. '암호화한 메시지'를 고르고 다시 시작하세요(같은 키가 저장돼 있어야 합니다).",
+  key_required: "암호화된 메시지를 받았지만 열지 않았습니다. '암호화'를 켜고 다시 시작하세요(보낸 기기와 같은 키가 있어야 합니다).",
   auth_failed: "다른 키로 암호화됐거나 손상된 메시지라 열지 않았습니다. 두 기기의 키 확인 번호가 같은지 보세요.",
-  encryption_required: "암호화한 메시지만 받는 중이라 암호화하지 않은 메시지는 받지 않았습니다.",
+  encryption_required: "'암호화'를 켜 두어서 암호화하지 않은 메시지는 받지 않았습니다.",
 };
-const NO_KEY_TEXT = "저장된 키가 없습니다. '키 관리'에서 키를 만들거나 다른 기기에서 받으세요.";
+const NO_KEY_TEXT = "키가 없습니다. 키 칸에 받은 키를 넣거나, '키' 화면에서 만드세요.";
 let sending;
 let receiving;
 let lastReceive;
@@ -81,6 +80,10 @@ function showView(view) {
   if (!byId("send").hidden && view !== "send") finishSending(sending, "");
   if (!byId("receive").hidden && view !== "receive") finishReceiving(receiving, "");
   for (const mode of VIEWS) byId(mode).hidden = mode !== view;
+  for (const tab of document.querySelectorAll(".tabs [data-view]")) {
+    if (tab.dataset.view === view) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
+  }
   if (view === "home") document.querySelector('.choices [data-view="send"]').focus();
   else byId(`${view}-title`).focus();
   window.scrollTo(0, 0);
@@ -163,13 +166,13 @@ function chosenParts(count, strict) {
 /** 송신·저장 전에 입력을 검사한다(동기). 암호화는 buildAiring에서. */
 function prepareSend() {
   const request = composePayload(true);
-  request.cipher = byId("cipher").value;
+  request.cipher = byId("encrypt").checked ? "aes-gcm" : "none";
   const encrypted = request.cipher !== "none";
   const size = messageBytes(request.text).length;
   const max = encrypted ? MAX_SECRET : MAX_TEXT;
   if (size > max) throw new Error(`본문이 ${size}바이트입니다. ${encrypted ? "암호화하면 " : ""}최대 ${max}바이트까지 보낼 수 있습니다.`);
   if (encrypted && !globalThis.crypto?.subtle) throw new Error("암호화하려면 HTTPS 또는 localhost에서 앱을 열어주세요.");
-  if (encrypted && !loadKey()) throw new Error(`${NO_KEY_TEXT} 키 없이 보내려면 '암호화 안 함'을 고르세요.`);
+  if (encrypted && !loadKey()) throw new Error(`${NO_KEY_TEXT} 키 없이 보내려면 '암호화'를 끄세요.`);
   request.count = partLengths(size, encrypted).length;
   request.parts = chosenParts(request.count, true);
   return request;
@@ -218,8 +221,8 @@ function updateSendInfo() {
   const kind = selectedKind();
   for (const name of ["text", "url", "wifi"]) byId(`${name}-fields`).hidden = name !== kind;
   byId("wifi-password").disabled = byId("wifi-auth").value === "nopass";
-  const encrypted = byId("cipher").value !== "none";
-  byId("key-fields").hidden = !encrypted;
+  const encrypted = byId("encrypt").checked;
+  byId("send-key-box").hidden = !encrypted;
   const size = messageBytes(composePayload(false).text).length;
   const max = encrypted ? MAX_SECRET : MAX_TEXT;
   const lengths = partLengths(Math.min(size, max), encrypted);
@@ -256,7 +259,7 @@ byId("save-wav").addEventListener("click", async () => {
     status("send", "WAV 파일을 만드는 중…");
     const { message, packets } = await buildAiring(request);
     const samples = transmission(packets);
-    const cipher = request.cipher === "none" ? "평문" : request.cipher;
+    const cipher = request.cipher === "none" ? "평문" : "암호화";
     const parts = request.parts ? `_조각${request.parts.map((i) => i + 1).join("-")}` : "";
     saveBlob(new Blob([encodeWav(samples)], { type: "audio/wav" }), `송신_${request.name}_${cipher}${parts}_${timestamp()}.wav`);
     status("send", `WAV 파일을 저장했습니다 · ${Math.ceil(samples.length / SAMPLE_RATE)}초, 48 kHz 16비트` +
@@ -302,34 +305,34 @@ byId("send-form").addEventListener("submit", async (event) => {
 stopSendButton.addEventListener("click", () => finishSending(sending, "송신을 중지했습니다."));
 
 // ───────────────────────── 수신 ─────────────────────────
-const receiveMode = () => document.querySelector('input[name="receive-mode"]:checked').value;
+const receiveEncrypted = byId("receive-encrypted");
 
-/** 수신에 쓸 키: "암호화한 메시지"를 골랐으면 저장된 키(없으면 오류), 아니면 null. */
+/** 수신에 쓸 키: "암호화"를 켰으면 저장된 키(없으면 오류), 아니면 null. */
 function receiveKey() {
-  return receiveMode() === "secret" ? storedKey() : null;
+  return receiveEncrypted.checked ? storedKey() : null;
 }
 
 async function receiveNote(key) {
   return key ? `암호화한 메시지만 받음 (키 확인 번호 ${await checkCode(key)})` : "암호화하지 않은 메시지만 받음";
 }
 
-async function updateReceiveHint() {
-  const key = loadKey();
-  let text = NO_KEY_TEXT;
-  if (receiveMode() === "plain") text = "암호화하지 않은 메시지만 받습니다. 암호화한 메시지는 열지 않습니다.";
-  else if (key) text = `저장된 키(확인 번호 ${await checkCode(key)})로 암호화한 메시지만 받습니다.`;
+/** "암호화" 체크에 맞춰 키 칸을 보이고, 무엇을 받는지 한 줄로 알린다. */
+function updateReceiveHint() {
+  const encrypted = receiveEncrypted.checked;
+  byId("receive-key-box").hidden = !encrypted;
+  let text = "암호화하지 않은 메시지만 받습니다. 암호화한 메시지를 받으려면 '암호화'를 켜세요.";
+  if (encrypted) text = loadKey() ? "이 키로 암호화한 메시지만 받습니다." : "키를 넣어야 암호화한 메시지를 받을 수 있습니다.";
   byId("receive-mode-hint").textContent = text;
 }
 
-for (const radio of document.querySelectorAll('input[name="receive-mode"]')) {
-  radio.addEventListener("change", updateReceiveHint);
-}
-// 저장된 키가 바뀌면(키 화면): 준비해 둔 긴 메시지를 버리고, 키가 있으면 "암호화한 메시지"를 기본으로 고른다.
+receiveEncrypted.addEventListener("change", updateReceiveHint);
+// 저장된 키가 바뀌면(키 화면, 키 칸): 준비해 둔 긴 메시지를 버리고 안내를 고친다. 체크는 사용자가 정한 대로 둔다.
 document.addEventListener("keychange", () => {
   lastMessage = null;
-  const value = loadKey() ? "secret" : "plain";
-  document.querySelector(`input[name="receive-mode"][value="${value}"]`).checked = true;
   updateReceiveHint();
+  // "키가 없습니다" 같은 지난 오류 문구는 지운다(진행 중인 송수신의 문구는 그대로).
+  if (!sending && byId("send-status").hasAttribute("data-error")) status("send", "");
+  if (!receiving && byId("receive-status").hasAttribute("data-error")) status("receive", "");
 });
 updateReceiveHint();
 
@@ -615,7 +618,7 @@ function addPacket(session, packet) {
   kind.textContent = kindName(packet.kind);
   const lock = document.createElement("span");
   lock.className = packet.encrypted ? "badge lock" : "badge open";
-  lock.textContent = packet.encrypted ? `${CIPHER_LABELS[packet.cipher]} 인증됨` : "암호화 안 됨";
+  lock.textContent = packet.encrypted ? "암호화됨" : "암호화 안 됨";
   entry.meta = document.createElement("span");
   entry.meta.className = "meta";
   entry.meta.textContent = describe(entry);
