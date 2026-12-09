@@ -16,7 +16,7 @@ import { KIND_TEXT, SECURITY_MASK, coded_total_bits, messageBytes, payload_text 
 import { MAX_SECRET, MAX_TEXT, REPEATS, Reassembler, airing, openBlock, partLengths, prepare } from "./fragment.js";
 import { checkCode, loadKey } from "./keys.js";
 import { encodeQr, qrSvg } from "./qr.js";
-import { NAME_LENGTH, Room, normalizeRoom } from "./room.js";
+import { NAME_LENGTH, Room, VERSION, normalizeRoom } from "./room.js";
 
 const byId = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -30,7 +30,10 @@ const SIM_GAIN = finite(params.get("gain"), 1);
 const SIM_NOISE = finite(params.get("noise"), 0.001);
 const NAME_STORE = "acoustic-modem:stats-name";
 const ROOM_STORE = "acoustic-modem:stats-room";
+const DRAFT_STORE = "acoustic-modem:stats-draft";   // 새 판을 받느라 화면을 다시 열 때 입력하던 이름·방 이름(sessionStorage)
 const DEFAULT_ROOM = "기본";
+const UPDATE_CHECK_MS = 4000;    // 입장 전에 새 판이 있는지 확인하는 데 기다리는 시간(넘으면 그냥 진행)
+const UPDATE_INSTALL_MS = 20000; // 새 판을 받는 동안 기다리는 시간
 const READY_PROGRESS = 3;        // 수신기가 소리를 이만큼(0.2초 단위) 처리하면 준비 완료
 const MIN_PREP_MS = 1200;        // 준비 신호 뒤 적어도 이만큼은 기다린다(수신 쪽이 송신 전 잡음을 재도록)
 const LATE_MS = 8000;            // 이만큼 지나도 준비 안 된 기기가 있으면 "준비된 기기만으로 시작"을 보여 준다
@@ -239,8 +242,13 @@ function roomFromLocation() {
   return new URLSearchParams(location.hash.slice(1)).get("room");
 }
 
-joinName.value = store(NAME_STORE) ?? `기기 ${100 + Math.floor(Math.random() * 900)}`;
-joinRoom.value = roomFromLocation() ?? store(ROOM_STORE) ?? DEFAULT_ROOM;
+let draft = null;
+try {
+  draft = JSON.parse(sessionStorage.getItem(DRAFT_STORE));
+  sessionStorage.removeItem(DRAFT_STORE);
+} catch { /* 저장소를 못 쓰면 입력하던 값 없이 연다 */ }
+joinName.value = (typeof draft?.name === "string" && draft.name) || (store(NAME_STORE) ?? `기기 ${100 + Math.floor(Math.random() * 900)}`);
+joinRoom.value = (typeof draft?.room === "string" && draft.room) || (roomFromLocation() ?? store(ROOM_STORE) ?? DEFAULT_ROOM);
 byId("sim-badge").hidden = !SIM;
 byId("sim-hint").hidden = !SIM;
 if (SIM) {
@@ -310,6 +318,74 @@ byId("join-form").addEventListener("submit", (event) => {
   join(true);
 });
 byId("join-nomic").addEventListener("click", () => join(false));
+
+// ───────────────────────── 새 판 받기 ─────────────────────────
+// 이 화면도 서비스 워커(sw.js)가 저장해 둔 파일로 열린다. 새 판이 올라와도 저장된 예전 파일로 먼저 열리므로,
+// 방에 들어가기 전에 새 판이 있는지 확인하고, 있으면 받아서 화면을 다시 연다.
+// 예전 판으로 열린 기기가 섞이면 그 기기는 새로 생긴 값(패킷별 수신 등)을 보내지 못한다.
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let takenOver = () => {};
+const takeover = new Promise((resolve) => {
+  takenOver = resolve;
+});
+
+function reloadKeepingDraft() {
+  try {
+    sessionStorage.setItem(DRAFT_STORE, JSON.stringify({ name: joinName.value, room: joinRoom.value }));
+  } catch { /* 못 남겨도 다시 연다 */ }
+  location.reload();
+}
+
+function showUpdateNotice(text) {
+  byId("update-text").textContent = text;
+  byId("update-notice").hidden = false;
+}
+
+/** 서버에 새 판이 있으면 받는다. 받아서 넘겨받기까지 끝났으면 true. */
+async function fetchUpdate() {
+  const registration = await navigator.serviceWorker?.getRegistration();
+  if (!registration) return false;
+  await Promise.race([registration.update(), pause(UPDATE_CHECK_MS)]);
+  if (!registration.installing && !registration.waiting) return false;
+  joinStatus("새 판을 받는 중… 곧 화면이 다시 열립니다.");
+  return Promise.race([takeover.then(() => true), pause(UPDATE_INSTALL_MS).then(() => false)]);
+}
+
+async function watchUpdates() {
+  const workers = navigator.serviceWorker;
+  if (!workers) return;
+  // 새 서비스 워커가 "새 판을 스스로 받는 화면인가"를 묻는다(sw.js). 답하지 않는 예전 화면은 서비스 워커가 다시 연다.
+  workers.addEventListener("message", (event) => {
+    if (event.data === "new-version") event.ports[0]?.postMessage(true);
+  });
+  workers.startMessages();
+  if (!workers.controller) return;                      // 저장된 판 없이 열렸다: 서버의 파일 그대로다
+  workers.addEventListener("controllerchange", () => {
+    takenOver();
+    if (!room) reloadKeepingDraft();
+    else showUpdateNotice("새 판이 나왔습니다. 진행 중인 송수신이 끝나면 새로고침해 주세요.");
+  });
+  const buttons = [byId("join-button"), byId("join-nomic")];
+  for (const button of buttons) button.disabled = true;
+  joinStatus("새 판이 있는지 확인하는 중…");
+  let updated = false;
+  try {
+    updated = await fetchUpdate();
+  } catch { /* 오프라인이거나 확인하지 못했다: 지금 판으로 진행 */ }
+  if (updated || room) return;                          // 넘겨받았으면 곧 다시 열린다
+  joinStatus("");
+  for (const button of buttons) button.disabled = false;
+}
+
+byId("update-reload").addEventListener("click", async () => {
+  byId("update-reload").disabled = true;
+  try {
+    await fetchUpdate();
+  } catch { /* 확인하지 못해도 다시 연다 */ }
+  location.reload();
+});
+
+watchUpdates();
 
 byId("leave").addEventListener("click", () => {
   if (tx) cancelSend("");
@@ -989,6 +1065,9 @@ function peerState(peer) {
 
 function renderPeers() {
   const peers = room.list();
+  if (peers.some((peer) => peer.v > VERSION)) {
+    showUpdateNotice("이 기기는 예전 판으로 열려 있습니다. 새로고침하면 새 판이 됩니다.");
+  }
   byId("peer-count").textContent = `${peers.length}대`;
   byId("peer-list").replaceChildren(...peers.map((peer) => {
     const item = document.createElement("li");
@@ -998,6 +1077,11 @@ function renderPeers() {
     name.className = "name";
     name.textContent = peer === room.me ? `${peer.name} (이 기기)` : peer.name;
     item.append(name, chip(...peerState(peer)));
+    if (peer.v < VERSION) {
+      const old = chip("예전 판", "bad");
+      old.title = "이 기기에서 화면을 새로고침하면 새 판이 됩니다.";
+      item.append(old);
+    }
     return item;
   }));
   const role = byId("my-role");
@@ -1173,6 +1257,16 @@ function packetGrid(info, map, final) {
   return grid;
 }
 
+/** 결과는 보냈는데 패킷별 수신이 없다: 그 기기가 예전 판으로 열려 있다. */
+function oldVersionMark() {
+  const mark = chip("예전 판", "bad");
+  mark.title = "이 기기가 예전 판으로 열려 있어 패킷별 수신을 보내지 않았습니다. 그 기기에서 화면을 새로고침하세요.";
+  const box = document.createElement("span");
+  box.className = "outcome";
+  box.append(mark, " 새로고침 필요");
+  return box;
+}
+
 const onOff = (value) => (value === null ? "?" : value ? "켜짐" : "꺼짐");
 const signed = (value) => (value > 0 ? `+${value}` : String(value));
 
@@ -1211,7 +1305,7 @@ function renderBoard() {
     const listening = row.ready?.ok && shown.phase !== "done" && shown.phase !== "stopped";
     const map = result ? result.map : row.prog?.map ?? (listening ? "0".repeat(info.aired) : null);
     return tableRow(cell(row.name), cell(resultCell(row, shown.phase)), cell(packets, true),
-      cell(packetGrid(info, map, Boolean(result)) ?? "–"),
+      cell(packetGrid(info, map, Boolean(result)) ?? (result ? oldVersionMark() : "–")),
       cell(result?.snr === null || result?.snr === undefined ? "–" : `${result.snr.toFixed(0)} dB`, true),
       cell(result?.first === null || result?.first === undefined ? "–" : `${result.first.toFixed(1)}초`, true));
   }));

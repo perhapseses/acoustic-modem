@@ -25,6 +25,8 @@ const SETTLE_MS = 2500;
 const VACANT_MS = 6000;
 const MAX_PEERS = 80;
 export const NAME_LENGTH = 16;
+/** 통계 모드의 판 번호. 화면이나 신호에 새 내용이 생기면 올린다. 참가 알림에 실려, 예전 판으로 열린 기기를 알아본다. */
+export const VERSION = 2;
 const JOINED_NAME = "acoustic-modem:stats-joined";
 const REJOIN_MS = 60000;          // 새로고침으로 다시 들어오면 이 시간 안에는 들어온 순서를 그대로 둔다
 const ROLES = new Set(["new", "receiver", "sender"]);
@@ -80,7 +82,7 @@ export class Room extends EventTarget {
     this.name = normalizeRoom(room);
     this.me = {
       id: hex(crypto.getRandomValues(new Uint8Array(8))), name: String(name).slice(0, NAME_LENGTH),
-      joined: joinedTime(this.name), role: "new", term: 0, mic: Boolean(mic),
+      joined: joinedTime(this.name), role: "new", term: 0, mic: Boolean(mic), v: VERSION,
     };
     this.peers = new Map([[this.me.id, this.me]]);
     this.links = [];
@@ -220,9 +222,10 @@ export class Room extends EventTarget {
     const next = {
       id, name: String(message.name ?? "").slice(0, NAME_LENGTH) || "이름 없음", joined, role: message.role, term,
       mic: Boolean(message.mic), seen: performance.now(), q: Number.isFinite(message.q) ? message.q : 0,
+      v: Number.isInteger(message.v) && message.v > 0 ? message.v : 1,   // 판 번호를 보내지 않는 기기는 첫 판
     };
     this.maxTerm = Math.max(this.maxTerm, term);
-    const same = known && ["name", "joined", "role", "term", "mic"].every((field) => known[field] === next[field]);
+    const same = known && ["name", "joined", "role", "term", "mic", "v"].every((field) => known[field] === next[field]);
     this.peers.set(id, next);
     if (!same) this.changed();
   }
@@ -245,8 +248,8 @@ export class Room extends EventTarget {
   announce() {
     if (this.left) return;
     this.lastAnnounce = performance.now();
-    const { name, joined, role, term, mic } = this.me;
-    this.post("p", { name, joined, role, term, mic });
+    const { name, joined, role, term, mic, v } = this.me;
+    this.post("p", { name, joined, role, term, mic, v });
   }
 
   tick() {

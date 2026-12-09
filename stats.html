@@ -37,6 +37,10 @@
     </section>
 
     <div id="room" class="stack" hidden>
+      <section id="update-notice" class="panel update-notice" role="status" hidden>
+        <span id="update-text"></span>
+        <button id="update-reload" type="button" class="primary small">새로고침</button>
+      </section>
       <section class="panel roombar" aria-label="방 상태">
         <span>방 <strong id="room-name"></strong></span>
         <span id="link-status" role="status"><i class="dot" aria-hidden="true"></i><span id="link-text">연결하는 중…</span></span>
@@ -113,7 +117,7 @@
         <p class="hint pgrid-legend">
           <span><i data-state="ok"></i>받음</span> <span><i data-state="no"></i>못 받음</span>
           <span><i data-state="mix"></i>깨진 것끼리 합쳐서 살림</span> <span><i data-state="wait"></i>아직 모름</span>
-          <br>패킷별 수신: 가로는 조각, 세로는 몇 번째 반복인지입니다(5조각을 3번씩이면 5칸짜리 줄이 3개). 세로줄에 초록이 하나라도 있으면 그 조각은 받은 것이고, 모든 세로줄에 초록이 있어야 성공입니다. 소리는 왼쪽 세로줄부터 위에서 아래 순서로 나갑니다.
+          <br>패킷별 수신: 가로는 조각, 세로는 몇 번째 반복인지입니다(5조각을 3번씩이면 5칸짜리 줄이 3개). 세로줄에 초록이 하나라도 있으면 그 조각은 받은 것이고, 모든 세로줄에 초록이 있어야 성공입니다. 소리는 왼쪽 세로줄부터 위에서 아래 순서로 나갑니다. 칸 대신 "예전 판"이 뜨면 그 기기가 예전 판으로 열린 것이니, 그 기기에서 화면을 새로고침하세요.
         </p>
         <details id="more">
           <summary>기타 수치 (기기별 상세)</summary>

@@ -180,6 +180,8 @@ th, td { padding: .5rem .65rem; text-align: left; border-bottom: 1px solid var(-
 th { color: var(--muted); font-weight: 600; font-size: .8rem; }
 th.num, td.num { text-align: right; }
 .outcome { color: var(--muted); }
+.update-notice { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; padding-block: .9rem; border-color: #7a6a40; color: #ffd3a1; }
+.update-notice button { margin-left: auto; }
 .pgrid { display: inline-grid; gap: 3px; vertical-align: middle; }
 .pgrid i, .pgrid-legend i { display: block; width: 14px; height: 14px; border-radius: 3px; background: #3a4a46; }
 .pgrid i[data-state=ok], .pgrid-legend i[data-state=ok] { background: #4fcf8a; }
