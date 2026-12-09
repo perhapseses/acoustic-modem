@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101619">
+  <title>음향 모뎀 · 결과 통계 모드</title>
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./js/stats.js"></script>
+</head>
+<body>
+  <main class="wide">
+    <header class="top">
+      <div class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      <h1>음향 모뎀 · 결과 통계 모드</h1>
+      <span class="chip" data-tone="online">온라인 전용</span>
+      <span id="sim-badge" class="chip" data-tone="wait" hidden>연습 모드</span>
+    </header>
+
+    <section id="join" class="panel" aria-labelledby="join-title">
+      <h2 id="join-title">결과 통계 모드</h2>
+      <p>강의실 시연용입니다. 같은 방에 들어온 기기 가운데 먼저 들어온 한 대가 소리로 메시지를 보내고, 나머지는 모두 마이크로 받습니다. 받은 쪽의 성공·실패와 수신 수치가 인터넷으로 모여 모든 화면에 한눈에 표시됩니다. 메시지 내용은 소리로만 전달되고, 인터넷으로는 준비·시작 신호와 통계만 오갑니다.</p>
+      <form id="join-form">
+        <label for="join-name">이 기기의 이름</label>
+        <input id="join-name" type="text" maxlength="16" autocomplete="off" spellcheck="false" required>
+        <label for="join-room">방 이름 <span class="optional">(같은 방 이름을 넣은 기기끼리 모입니다)</span></label>
+        <input id="join-room" type="text" maxlength="16" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+        <p class="hint">입장할 때 마이크 권한을 미리 받습니다. 송신자가 메시지를 보내면 수신 기기는 버튼을 누르지 않아도 바로 듣기 시작합니다.</p>
+        <p id="sim-hint" class="warning" hidden>연습 모드(주소에 ?sim): 스피커·마이크 대신 같은 브라우저의 탭끼리 신호를 넘깁니다. 소리는 나지 않습니다.</p>
+        <div class="actions">
+          <button id="join-button" type="submit" class="primary">마이크 허용하고 입장</button>
+          <button id="join-nomic" type="button" class="secondary">마이크 없이 입장</button>
+        </div>
+      </form>
+      <p id="join-status" class="status" role="status"></p>
+    </section>
+
+    <div id="room" class="stack" hidden>
+      <section class="panel roombar" aria-label="방 상태">
+        <span>방 <strong id="room-name"></strong></span>
+        <span id="link-status" role="status"><i class="dot" aria-hidden="true"></i><span id="link-text">연결하는 중…</span></span>
+        <span>이 기기 <strong id="my-name"></strong> <span id="my-role" class="chip">입장 중</span></span>
+        <button id="leave" type="button" class="secondary small spacer">나가기</button>
+      </section>
+
+      <section class="panel" aria-labelledby="peers-title">
+        <h2 id="peers-title">참가 기기 <span id="peer-count" class="count"></span></h2>
+        <ul id="peer-list" class="peers"></ul>
+        <details id="invite">
+          <summary>다른 기기 초대하기 (QR 코드·링크)</summary>
+          <figure class="qr">
+            <div id="invite-qr" class="qr-box"></div>
+            <figcaption>기본 카메라 앱으로 찍으면 이 방으로 들어옵니다.</figcaption>
+          </figure>
+          <p id="invite-link" class="invite-link"></p>
+          <div class="actions">
+            <button id="invite-copy" type="button" class="secondary small">링크 복사</button>
+          </div>
+        </details>
+      </section>
+
+      <section id="sender-panel" class="panel" hidden aria-labelledby="sender-title">
+        <h2 id="sender-title">송신 <span class="chip" data-tone="sender">이 기기가 송신자</span></h2>
+        <form id="send-form">
+          <label for="message">메시지</label>
+          <textarea id="message" rows="3" placeholder="보낼 메시지를 입력하세요"></textarea>
+          <label class="check toggle"><input id="encrypt" type="checkbox"> 암호화 <span id="encrypt-note" class="optional"></span></label>
+          <output id="size">본문 0바이트</output>
+          <div class="actions">
+            <button id="transmit" type="submit" class="primary">수신 기기 준비시키고 보내기</button>
+            <button id="start-anyway" type="button" class="secondary" hidden>준비된 기기만으로 시작</button>
+            <button id="cancel-send" type="button" class="secondary" hidden>취소</button>
+          </div>
+        </form>
+        <p id="send-status" class="status" role="status"></p>
+        <div id="send-progress" class="bar" hidden aria-hidden="true"><i id="send-bar"></i></div>
+      </section>
+
+      <section id="receiver-panel" class="panel" hidden aria-labelledby="receiver-title">
+        <h2 id="receiver-title">수신 <span class="chip">이 기기는 수신자</span></h2>
+        <p id="receive-state" class="big-status" role="status">송신자가 메시지를 보내기를 기다리는 중</p>
+        <p id="receive-detail" class="meta"></p>
+        <div id="receive-meter" class="meter" hidden>
+          <span>근초음파 세기</span>
+          <div class="bar" aria-hidden="true"><i id="band-bar"></i></div>
+          <output id="band-db">–</output>
+        </div>
+        <p id="receive-text" class="packet-text" dir="auto" hidden></p>
+        <div class="actions">
+          <button id="mic-on" type="button" class="primary" hidden>마이크 켜기</button>
+          <button id="become-sender" type="button" class="secondary small">이 기기를 송신자로</button>
+        </div>
+      </section>
+
+      <section id="board" class="panel" hidden aria-labelledby="board-title">
+        <h2 id="board-title" tabindex="-1">결과</h2>
+        <p id="board-phase" class="meta" role="status"></p>
+        <dl class="tiles">
+          <div class="tile" id="tile-success"><dt>성공한 기기</dt><dd id="stat-success">–</dd><small id="stat-success-note"></small></div>
+          <div class="tile" id="tile-fail"><dt>실패한 기기</dt><dd id="stat-fail">–</dd><small id="stat-fail-note"></small></div>
+          <div class="tile"><dt>패킷 수신률</dt><dd id="stat-packets">–</dd><small id="stat-packets-note"></small></div>
+          <div class="tile"><dt>평균 신호 대 잡음</dt><dd id="stat-snr">–</dd><small id="stat-snr-note"></small></div>
+        </dl>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>기기</th><th>결과</th><th class="num">받은 패킷</th><th class="num">신호 대 잡음</th><th class="num">첫 수신</th></tr>
+            </thead>
+            <tbody id="board-rows"></tbody>
+          </table>
+        </div>
+        <details id="more">
+          <summary>기타 수치 (기기별 상세)</summary>
+          <p id="run-info" class="meta"></p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>기기</th><th class="num">시도</th><th class="num">헤더 실패</th><th class="num">CRC 실패</th><th class="num">받음</th>
+                  <th class="num">합쳐서 받음</th><th class="num">건너뜀</th><th class="num">열지 않음</th><th class="num">조각</th>
+                  <th class="num">속도 보정</th><th class="num">신호 세기</th><th class="num">잡음 세기</th><th class="num">마이크 속도</th>
+                  <th>에코 제거·잡음 억제·자동 음량</th><th>기기 종류</th>
+                </tr>
+              </thead>
+              <tbody id="more-rows"></tbody>
+            </table>
+          </div>
+          <p class="hint">시도 = 프리앰블을 잡은 횟수. 받음 = CRC를 통과한 패킷. 합쳐서 받음 = 실패한 반복끼리 톤 전력을 더해 살린 것. 신호 대 잡음 = 근초음파 대역(17.6–19.85 kHz) 전체에서 잰 신호 세기와 송신 전 잡음 세기의 차이(추정값). 톤은 FFT로 골라 읽으므로 0 dB 아래여도 받을 수 있고, 잡음보다 7 dB 넘게 작으면 –로 표시합니다. 첫 수신 = 시작 신호를 받은 뒤 메시지를 처음 복원하기까지 걸린 시간.</p>
+        </details>
+      </section>
+
+      <section id="history" class="panel" hidden aria-labelledby="history-title">
+        <h2 id="history-title">지난 회차</h2>
+        <p id="history-total" class="meta"></p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th class="num">회차</th><th>시각</th><th class="num">본문</th><th class="num">성공 / 참여</th><th class="num">패킷 수신률</th><th class="num">평균 신호 대 잡음</th></tr>
+            </thead>
+            <tbody id="history-rows"></tbody>
+          </table>
+        </div>
+        <div class="actions">
+          <button id="save-csv" type="button" class="secondary">전체 기록 CSV 저장</button>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

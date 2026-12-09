@@ -1,14 +1,17 @@
 // Change this version whenever the app or its dependencies change.
 const scope = self.registration.scope;
 const prefix = `acoustic-modem:${scope}:`;
-const cacheName = `${prefix}8`;
+const cacheName = `${prefix}9`;
 const entry = scope;
 const indexAlias = new URL("index.html", scope).href;
+// 결과 통계 모드(온라인 전용)도 같은 판의 파일을 쓰도록 함께 저장한다. 주소에 ?sim 같은 것이 붙어도 같은 문서를 내준다.
+const statsPage = new URL("stats.html", scope).href;
 const assets = [
   "./", "styles.css", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png",
   "js/app.js", "js/offline.js", "js/packet.js", "js/secure.js", "js/fragment.js", "js/fft.js", "js/fsk.js",
   "js/pcm.js", "js/receiver.js", "js/receive-worker.js", "js/microphone-worklet.js",
   "js/keys.js", "js/keys-view.js", "js/qr.js",
+  "stats.html", "js/stats.js", "js/room.js", "js/mqtt.js",
 ].map((path) => new URL(path, scope).href);
 const assetSet = new Set(assets);
 
@@ -40,12 +43,13 @@ self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
   const url = new URL(request.url);
-  const documentRequest = request.mode === "navigate" &&
-    (url.origin + url.pathname === entry || url.origin + url.pathname === indexAlias);
-  if (!documentRequest && !assetSet.has(url.href)) return;
+  const page = url.origin + url.pathname;
+  const documentKey = request.mode !== "navigate" ? null :
+    page === entry || page === indexAlias ? entry : page === statsPage ? statsPage : null;
+  if (!documentKey && !assetSet.has(url.href)) return;
   event.respondWith((async () => {
     const cache = await caches.open(cacheName);
-    const key = documentRequest ? entry : url.href;
+    const key = documentKey ?? url.href;
     return await cache.match(key) ?? fetch(request);
   })());
 });
