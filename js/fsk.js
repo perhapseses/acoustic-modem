@@ -186,6 +186,16 @@ export function packetSeconds(codedBits) {
  * transmission()으로 만든 송신 전체 길이 [초].
  * codedBits: 패킷 하나의 부호화 비트 수(같은 패킷 3번), 또는 송신 순서대로 늘어놓은 패킷마다의 비트 수 배열.
  */
+/** transmission()이 만든 소리에서 각 패킷이 시작하는 시각(초). codedBits: 패킷마다의 부호화 비트 수. */
+export function packetStarts(codedBits) {
+  let position = LEAD;
+  return codedBits.map((bits) => {
+    const start = position;
+    position += PREAMBLE_SAMPLES + Math.ceil(bits / 4) * SYMBOL_SAMPLES + EDGE + REPEAT_GAP;
+    return start / SAMPLE_RATE;
+  });
+}
+
 export function transmissionSeconds(codedBits) {
   const list = Array.isArray(codedBits) ? codedBits : [codedBits, codedBits, codedBits];
   const packets = list.reduce((sum, bits) => sum + PREAMBLE_SAMPLES + Math.ceil(bits / 4) * SYMBOL_SAMPLES + EDGE, 0);

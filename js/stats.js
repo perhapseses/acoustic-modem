@@ -5,13 +5,13 @@
 //   prep  송신자 → 모두   이번 회차 정보(메시지의 SHA-256 앞 8바이트, 패킷 수, 길이, 암호화 여부). 수신자는 바로 듣기 시작
 //   rdy   수신자 → 모두   준비 완료(또는 마이크 없음)
 //   go    송신자 → 모두   소리 재생 시작
-//   prog  수신자 → 모두   받는 중간 상태(받은 패킷 수, 메시지를 복원했는지)
+//   prog  수신자 → 모두   받는 중간 상태(받은 패킷 수, 패킷별 수신 자리, 메시지를 복원했는지)
 //   end   송신자 → 모두   재생 끝
 //   res   수신자 → 모두   최종 통계
 //   stop  송신자 → 모두   취소
 // 모든 기기가 같은 신호를 받아 같은 결과판을 그린다(송신자 화면이든 수신자 화면이든 같은 숫자).
 // 성공 판정: 수신자가 복원한 글의 해시가 prep의 해시와 같으면 성공. 메시지 내용은 인터넷으로 보내지 않는다.
-import { SAMPLE_RATE, transmission, transmissionSeconds } from "./fsk.js";
+import { SAMPLE_RATE, packetStarts, transmission, transmissionSeconds } from "./fsk.js";
 import { KIND_TEXT, SECURITY_MASK, coded_total_bits, messageBytes, payload_text } from "./packet.js";
 import { MAX_SECRET, MAX_TEXT, REPEATS, Reassembler, airing, openBlock, partLengths, prepare } from "./fragment.js";
 import { checkCode, loadKey } from "./keys.js";
@@ -37,6 +37,7 @@ const LATE_MS = 8000;            // 이만큼 지나도 준비 안 된 기기가
 const TAIL_MS = 1500;            // 재생이 끝난 뒤 수신기가 마지막 패킷을 처리할 시간
 const COLLECT_MS = 8000;         // 끝 신호 뒤 결과를 기다리는 시간
 const PROG_MS = 800;
+const SLOT_FIT = 0.15;           // 받은 시각이 패킷 시작 시각과 이만큼(초) 안에서 맞으면 그 자리로 본다
 const WHY_TEXT = {
   none: "신호를 찾지 못함", header: "헤더를 읽지 못함", crc: "CRC 실패", partial: "조각이 모자람", key: "키가 달라 열지 못함",
   nokey: "키가 없어 열지 못함", enc: "암호화 설정이 달라 받지 않음", other: "다른 메시지를 받음",
@@ -392,17 +393,25 @@ function cleanInfo(body) {
   const id = typeof body.run === "string" && /^[0-9a-f]{8,32}$/.test(body.run) ? body.run : null;
   const hash = typeof body.hash === "string" && /^[0-9a-f]{16}$/.test(body.hash) ? body.hash : null;
   if (!id || !hash) return null;
+  const aired = integer(body.aired, 1, 96) ?? 3;
+  // slots: 패킷마다 소리가 시작하는 시각(초). 예전 판 송신자는 보내지 않는다.
+  const slots = Array.isArray(body.slots) && body.slots.length === aired &&
+    body.slots.every((value) => number(value, 0, 900) !== null) ? body.slots.map(Number) : null;
   return {
     run: id, hash, n: integer(body.n, 1, 9999) ?? 1, enc: Boolean(body.enc),
     code: typeof body.code === "string" ? body.code.slice(0, 12) : null,
-    aired: integer(body.aired, 1, 96) ?? 3, parts: integer(body.parts, 1, 16) ?? 1,
+    aired, parts: integer(body.parts, 1, 16) ?? 1, slots,
     secs: number(body.secs, 0, 900) ?? 0, bytes: integer(body.bytes, 0, 4000) ?? 0, wire: integer(body.wire, 0, 4000) ?? 0,
   };
 }
 
+/** 패킷별 수신 자리: 송신 순서대로 한 글자씩. "1" 받음, "2" 깨진 것끼리 합쳐서 살림, "0" 못 받음. */
+const cleanMap = (value) => (typeof value === "string" && /^[012]{1,96}$/.test(value) ? value : null);
+
 function cleanResult(body) {
   const count = (value) => integer(value, 0, 99999) ?? 0;
   return {
+    map: cleanMap(body.map),
     ok: Boolean(body.ok), why: Object.hasOwn(WHY_TEXT, body.why) ? body.why : null,
     a: count(body.a), h: count(body.h), c: count(body.c), o: count(body.o), m: count(body.m),
     sk: count(body.sk), rej: count(body.rej), oth: count(body.oth),
@@ -497,7 +506,9 @@ function onMessage(type, from, body) {
       rx.goSeconds = rx.seconds ?? 0;
     }
   } else if (type === "prog") {
-    rowOf(from).prog = { got: Boolean(body.got), o: integer(body.o, 0, 99999) ?? 0, m: integer(body.m, 0, 99999) ?? 0 };
+    rowOf(from).prog = {
+      got: Boolean(body.got), o: integer(body.o, 0, 99999) ?? 0, m: integer(body.m, 0, 99999) ?? 0, map: cleanMap(body.map),
+    };
   } else if (type === "end") {
     if (from === run.sender) enterCollect(run);
   } else if (type === "res") {
@@ -609,6 +620,7 @@ byId("send-form").addEventListener("submit", async (event) => {
       aired: packets.length, parts: prepared.single ? 1 : prepared.chunks.length,
       secs: Math.round(session.samples.length / SAMPLE_RATE * 10) / 10, bytes: size,
       wire: partLengths(size, encrypted).reduce((sum, length) => sum + length, 0),
+      slots: packetStarts(packets.map((bits) => bits.length)).map((start) => Math.round(start * 100) / 100),
     };
     room.send("prep", session.info);
     session.repeat = setInterval(() => room.send("prep", session.info), 1500);
@@ -691,7 +703,7 @@ async function startReceiving(info) {
   const session = {
     run: info.run, info, pre: [], levels: [], progress: 0, counts: null, seconds: 0, matched: false, text: null,
     others: 0, rejects: {}, reassembler: new Reassembler(), tasks: Promise.resolve(), first: null, ready: false,
-    keyState: null,
+    keyState: null, hits: [],                           // hits: 받은 패킷 { time, slot(조각이면 자리 번호, 아니면 null), combined }
   };
   rx = session;
   lastReceive = null;
@@ -747,8 +759,11 @@ function onWorker(session, data) {
     reportProgress(session);
     renderReceiver();
   } else if (data.type === "packet") {
-    session.tasks = session.tasks.then(() => check(session, data.kind, data.text));
+    const hit = { time: data.time, slot: null, combined: Boolean(data.combined) };
+    session.tasks = session.tasks.then(() => check(session, data.kind, data.text, hit));
   } else if (data.type === "fragment") {
+    const slot = partSlot(session.info, data.part);
+    if (slot !== null) session.hits.push({ time: data.time, slot, combined: Boolean(data.combined) });
     session.tasks = session.tasks.then(() => addFragment(session, data));
   } else if (data.type === "rejected") {
     session.rejects[data.code] = (session.rejects[data.code] ?? 0) + 1;
@@ -757,9 +772,76 @@ function onWorker(session, data) {
   }
 }
 
-/** 복원한 글이 송신자가 보낸 것과 같은지 해시로 견준다. */
-async function check(session, kind, text) {
+/** 조각 패킷이 송신 순서의 몇 번째 자리인지. 조각마다 연달아 반복하므로 (조각 번호 × 반복 수 + 반복 회차). */
+function partSlot(info, part) {
+  const repeats = info.aired / info.parts;
+  if (info.parts < 2 || part.count !== info.parts || !Number.isInteger(repeats) || part.round >= repeats) return null;
+  return part.index * repeats + part.round;
+}
+
+/**
+ * 패킷별 수신 자리("1" 받음, "2" 깨진 것끼리 합쳐서 살림, "0" 못 받음)를 송신 순서대로 만든다.
+ * 조각 패킷은 안에 적힌 조각·반복 번호로 자리를 안다. 한 패킷짜리 메시지는 세 번이 똑같은 패킷이라
+ * 받은 시각으로 찾는다: 패킷 시작 시각표(info.slots)를 받은 시각들에 가장 잘 맞게 밀어 맞추고,
+ * 똑같이 맞는 자리가 여럿이면 시작 신호(go)를 받은 때에 가까운 쪽을 고른다.
+ * attempts: 수신기의 시도 기록(끝난 뒤). 합쳐서 살린 패킷에 쓰인 반복 수를 여기서 읽는다.
+ */
+function placeHits(session, attempts = null) {
+  const { info } = session;
+  const cells = new Uint8Array(info.aired);
+  const mark = (slot, combined) => {
+    if (combined) cells[slot] ||= 2;
+    else cells[slot] = 1;
+  };
+  for (const hit of session.hits) if (hit.slot !== null) mark(hit.slot, hit.combined);
+  const timed = session.hits.filter((hit) => hit.slot === null);
+  const { slots } = info;
+  if (timed.length && slots) {
+    const near = (time, offset) => {
+      let best = 0;
+      for (let k = 1; k < slots.length; k++) {
+        if (Math.abs(time - offset - slots[k]) < Math.abs(time - offset - slots[best])) best = k;
+      }
+      return Math.abs(time - offset - slots[best]) < SLOT_FIT ? best : null;
+    };
+    const guess = session.goSeconds ?? 0;
+    let offset = guess;
+    let top = -1;
+    for (const hit of timed) {
+      for (const start of slots) {
+        const candidate = hit.time - start;
+        const fit = timed.filter((other) => near(other.time, candidate) !== null).length;
+        if (fit > top || (fit === top && Math.abs(candidate - guess) < Math.abs(offset - guess))) {
+          top = fit;
+          offset = candidate;
+        }
+      }
+    }
+    for (const hit of timed) {
+      const slot = near(hit.time, offset);
+      if (slot !== null) mark(slot, hit.combined);
+    }
+    // 합쳐서 살린 패킷은 깨진 반복 여러 개로 만든 것이다: 첫 자리부터 쓰인 수만큼 표시한다.
+    for (const attempt of attempts ?? []) {
+      if (attempt.stage !== "combined") continue;
+      const first = near(attempt.time, offset);
+      if (first === null || cells[first] !== 2) continue;
+      let left = (attempt.count ?? 1) - 1;
+      for (let k = first + 1; k < cells.length && left > 0; k++) {
+        if (cells[k] === 0) {
+          cells[k] = 2;
+          left--;
+        }
+      }
+    }
+  }
+  return cells.join("");
+}
+
+/** 복원한 글이 송신자가 보낸 것과 같은지 해시로 견준다. hit: 한 패킷짜리 메시지로 받았을 때의 수신 기록. */
+async function check(session, kind, text, hit = null) {
   if ((kind & ~SECURITY_MASK) === KIND_TEXT && (await digest(text)) === session.info.hash) {
+    if (hit) session.hits.push(hit);
     if (!session.matched) {
       session.matched = true;
       session.text = text;
@@ -787,11 +869,12 @@ async function addFragment(session, data) {
 function reportProgress(session, force = false) {
   if (!session.startedAt || !session.counts || rx !== session) return;
   const now = performance.now();
-  const mark = `${session.matched}|${session.counts.ok}|${session.counts.combined}`;
+  const map = placeHits(session);
+  const mark = `${session.matched}|${session.counts.ok}|${session.counts.combined}|${map}`;
   if (!force && (mark === session.progMark || now - (session.progAt ?? 0) < PROG_MS)) return;
   session.progMark = mark;
   session.progAt = now;
-  room.send("prog", { run: session.run, got: session.matched, o: session.counts.ok, m: session.counts.combined });
+  room.send("prog", { run: session.run, got: session.matched, o: session.counts.ok, m: session.counts.combined, map });
 }
 
 function askWorker(session, type, wait, hook) {
@@ -856,7 +939,7 @@ async function finalizeReceive(session) {
   const round = (value, digits = 1) => (value === null || value === undefined ? null : Number(value.toFixed(digits)));
   const settings = mic?.settings ?? {};
   const result = {
-    run: session.run, name: room.me.name, ok: session.matched, why, ...counts,
+    run: session.run, name: room.me.name, ok: session.matched, why, ...counts, map: placeHits(session, attempts),
     sk: log?.skipped ?? 0, rej: rejected, oth: session.others,
     have: pending ? pending.have : null, count: pending ? pending.count : null,
     ppm: round(ppm, 0), sig: signal === null ? null : round(decibel(signal)), noise: noise === null ? null : round(decibel(noise)),
@@ -1060,6 +1143,36 @@ function resultCell(row, phase) {
   return box;
 }
 
+const CELL_TEXT = { ok: "받음", mix: "깨진 것끼리 합쳐서 살림", no: "못 받음", wait: "아직 모름" };
+
+/**
+ * 패킷별 수신 칸. 가로는 조각, 세로는 반복 회차(위부터 1·2·3번째)이므로 5조각 × 3번이면 5칸짜리 줄이 3개다.
+ * 세로줄에 초록이 하나라도 있으면 그 조각은 받은 것이다. final이 아니면 못 받은 칸을 아직 모르는 칸으로 그린다.
+ */
+function packetGrid(info, map, final) {
+  const repeats = info.aired / info.parts;
+  if (!map || map.length !== info.aired || !Number.isInteger(repeats)) return null;
+  const grid = document.createElement("span");
+  grid.className = "pgrid";
+  grid.style.gridTemplateColumns = `repeat(${info.parts}, auto)`;
+  const tally = { ok: 0, mix: 0, no: 0, wait: 0 };
+  for (let round = 0; round < repeats; round++) {
+    for (let part = 0; part < info.parts; part++) {
+      const value = map[part * repeats + round];
+      const state = value === "1" ? "ok" : value === "2" ? "mix" : final ? "no" : "wait";
+      tally[state]++;
+      const box = document.createElement("i");
+      box.dataset.state = state;
+      box.title = `${info.parts > 1 ? `조각 ${part + 1} · ` : ""}${round + 1}번째: ${CELL_TEXT[state]}`;
+      grid.append(box);
+    }
+  }
+  grid.setAttribute("role", "img");
+  grid.setAttribute("aria-label", `패킷 ${info.aired}개 가운데 받음 ${tally.ok}개` +
+    `${tally.mix ? `, 합쳐서 살림 ${tally.mix}개` : ""}, ${final ? `못 받음 ${tally.no}개` : `아직 모름 ${tally.wait}개`}`);
+  return grid;
+}
+
 const onOff = (value) => (value === null ? "?" : value ? "켜짐" : "꺼짐");
 const signed = (value) => (value > 0 ? `+${value}` : String(value));
 
@@ -1095,7 +1208,10 @@ function renderBoard() {
     const got = result?.o ?? row.prog?.o;
     const packets = got === undefined ? "–" :
       `${Math.min(info.aired, got)} / ${info.aired}${(result?.m ?? row.prog?.m) ? ` (+합침 ${result?.m ?? row.prog.m})` : ""}`;
+    const listening = row.ready?.ok && shown.phase !== "done" && shown.phase !== "stopped";
+    const map = result ? result.map : row.prog?.map ?? (listening ? "0".repeat(info.aired) : null);
     return tableRow(cell(row.name), cell(resultCell(row, shown.phase)), cell(packets, true),
+      cell(packetGrid(info, map, Boolean(result)) ?? "–"),
       cell(result?.snr === null || result?.snr === undefined ? "–" : `${result.snr.toFixed(0)} dB`, true),
       cell(result?.first === null || result?.first === undefined ? "–" : `${result.first.toFixed(1)}초`, true));
   }));
@@ -1152,9 +1268,17 @@ function csvCell(value) {
   return /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
+/** 패킷별 수신을 글자로: 조각마다 반복 순서대로 O(받음)·X(못 받음)·C(합쳐서 살림), 조각 사이는 빈칸. */
+function mapText(info, map) {
+  const repeats = info.aired / info.parts;
+  if (!map || map.length !== info.aired || !Number.isInteger(repeats)) return "";
+  const letters = [...map].map((value) => (value === "1" ? "O" : value === "2" ? "C" : "X")).join("");
+  return letters.match(new RegExp(`.{${repeats}}`, "g")).join(" ");
+}
+
 byId("save-csv").addEventListener("click", () => {
   const header = ["회차", "시각", "본문_바이트", "전송_바이트", "패킷_수", "조각_수", "송신_초", "암호화", "기기", "결과", "사유",
-    "받은_패킷", "합쳐서_받음", "시도", "헤더_실패", "CRC_실패", "건너뜀", "열지_않음", "속도보정_ppm", "신호_dBFS", "잡음_dBFS",
+    "받은_패킷", "패킷별_수신", "합쳐서_받음", "시도", "헤더_실패", "CRC_실패", "건너뜀", "열지_않음", "속도보정_ppm", "신호_dBFS", "잡음_dBFS",
     "신호대잡음_dB", "첫수신_초", "마이크_Hz", "에코제거", "잡음억제", "자동음량", "기기_종류"];
   const lines = [header];
   for (const past of finished) {
@@ -1163,7 +1287,7 @@ byId("save-csv").addEventListener("click", () => {
     for (const row of past.rows.values()) {
       const r = row.res;
       if (r) {
-        lines.push([...base, row.name, r.ok ? "성공" : "실패", r.ok ? "" : whyText(r), r.o, r.m, r.a, r.h, r.c, r.sk, r.rej,
+        lines.push([...base, row.name, r.ok ? "성공" : "실패", r.ok ? "" : whyText(r), r.o, mapText(info, r.map), r.m, r.a, r.h, r.c, r.sk, r.rej,
           r.ppm, r.sig, r.noise, r.snr, r.first, r.sr, onOff(r.ec), onOff(r.ns), onOff(r.agc), r.ua]);
       } else {
         const state = row.ready?.ok ? "응답 없음" : "참여 안 함";

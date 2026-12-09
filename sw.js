@@ -1,7 +1,7 @@
 // Change this version whenever the app or its dependencies change.
 const scope = self.registration.scope;
 const prefix = `acoustic-modem:${scope}:`;
-const cacheName = `${prefix}9`;
+const cacheName = `${prefix}10`;
 const entry = scope;
 const indexAlias = new URL("index.html", scope).href;
 // 결과 통계 모드(온라인 전용)도 같은 판의 파일을 쓰도록 함께 저장한다. 주소에 ?sim 같은 것이 붙어도 같은 문서를 내준다.
